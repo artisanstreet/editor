@@ -1,4 +1,4 @@
-gives page_fetched
+gives Fetching, page_fetched
 
 use client/forge/link (Link, Linking)
 use client/pages/pages (PageErrand, PageMessage)
@@ -7,16 +7,18 @@ use client/pages/computers/errands as computers
 use client/pages/marketplace/errands as marketplace
 use client/pages/settings/errands as settings
 
-page_fetched : Link × PageErrand → Task (List PageMessage) needs Linking
-  link, ForUsage errand ⇒
+ports Fetching = Linking, settings.Reaching
+
+page_fetched : Link × (PageMessage → Task 𝟙) × PageErrand → Task (List PageMessage) needs Fetching
+  link, _, ForUsage errand ⇒
     found ← usage.fetched link errand
     ! map found (message ↦ ToUsage message)
-  link, ForComputers errand ⇒
+  link, _, ForComputers errand ⇒
     found ← computers.fetched link errand
     ! map found (message ↦ ToComputers message)
-  link, ForMarketplace errand ⇒
+  link, _, ForMarketplace errand ⇒
     found ← marketplace.fetched link errand
     ! map found (message ↦ ToMarketplace message)
-  link, ForSettings errand ⇒
-    found ← settings.fetched link errand
+  link, tell, ForSettings errand ⇒
+    found ← settings.fetched link (message ↦ tell (ToSettings message)) errand
     ! map found (message ↦ ToSettings message)

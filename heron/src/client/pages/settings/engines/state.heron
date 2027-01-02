@@ -1,0 +1,206 @@
+gives Engines ⊎, Adding ⊎, Target ⊎, EnginesMessage ⊎, first, left, step, done, is_busy,
+    is_cancelling, trouble_of, code_of, login_of, shows_form, adding_engine, version_choices,
+    version_command
+
+use api/engine (EngineId, display_name, pools_accounts)
+use api/install (InstallState)
+use api/sign_in as signing
+use client/models/engines (EngineCard, PooledAccount, Published, card_of)
+use client/pages/settings/engines/commands (EngineCommand, Lane, verb)
+use client/pages/settings/requests (Request, Answer, Problem)
+use api/seat (Pooling)
+use std/data/list (any, find_first)
+use text/spacing (trimmed)
+
+Target         = Main ⊎ Extra Text
+Adding         = Choosing ⊎ Keying Text ⊎ Starting EngineId
+Engines        = Engines {
+    busy : List EngineId,
+    cancelling : List EngineId,
+    troubles : List (EngineId × Problem),
+    codes : List (EngineId × Text),
+    adding : Maybe Adding}
+EnginesMessage = Commanding EngineId EngineCommand
+               ⊎ Coding EngineId Text
+               ⊎ SubmittingCode EngineId Target
+               ⊎ ChoosingWay
+               ⊎ OpeningKey
+               ⊎ TypingKey Text
+               ⊎ SavingKey
+               ⊎ AddingAccount EngineId
+               ⊎ LeavingForm EngineId
+
+first : Engines = Engines [] [] [] [] None
+
+left : Engines → Engines
+  engines ↦ engines {troubles = [], adding = None}
+
+is_busy : Engines × EngineId → Bool
+  engines, engine ↦ any engines.busy (one ↦ one = engine)
+
+is_cancelling : Engines × EngineId → Bool
+  engines, engine ↦ any engines.cancelling (one ↦ one = engine)
+
+trouble_of : Engines × EngineId → Maybe Problem
+  engines, engine ↦ value_of engines.troubles engine
+
+code_of : Engines × EngineId → Text
+  engines, engine ↦ value_of engines.codes engine ▷ (Some code ↦ code; None ↦ "")
+
+value_of : ∀ A. List (EngineId × A) × EngineId → Maybe A
+  all, engine ↦ find_first all ((one, _) ↦ one = engine) ▷ (
+      Some (_, value) ↦ Some value;
+      None            ↦ None)
+
+without : ∀ A. List (EngineId × A) × EngineId → List (EngineId × A)
+  all, engine ↦ keep all ((one, _) ↦ one ≠ engine)
+
+step : Engines × List EngineCard × EnginesMessage → Engines × List Request
+  engines, cards, Commanding engine command     ↦ commanded engines cards engine command
+  engines, _, Coding engine code                ↦
+      (engines {codes = (engine, code) ∷ without engines.codes engine}, [])
+  engines, cards, SubmittingCode engine target  ↦ trimmed (code_of engines engine) ▷ (
+      ""   ↦ (
+          refused engines engine (Problem "Paste the code the sign-in page showed you first." None),
+          []);
+      code ↦ is_busy engines engine ▷ (
+          True  ↦ (engines, []);
+          False ↦
+              commanded (engines {codes = without engines.codes engine}) cards engine (target ▷ (
+                  Main          ↦ LoginCode code;
+                  Extra account ↦ AccountCode account code))))
+  engines, _, ChoosingWay                       ↦
+      (engines {troubles = without engines.troubles Codex, adding = Some Choosing}, [])
+  engines, _, OpeningKey                        ↦
+      (engines {troubles = without engines.troubles Codex, adding = Some (Keying "")}, [])
+  engines, _, TypingKey key                     ↦ (engines {adding = Some (Keying key)}, [])
+  engines, cards, SavingKey                     ↦ engines.adding ▷ (
+      Some (Keying text) ↦ (trimmed text, is_busy engines Codex) ▷ (
+          (_, True) ↦ (engines, []);
+          ("", _)   ↦ (refused engines Codex (Problem "Enter a ChatGPT API key." None), []);
+          (key, _)  ↦
+              commanded (engines {adding = Some (Starting Codex)}) cards Codex (LoginKey key));
+      _                  ↦ (engines, []))
+  engines, cards, AddingAccount engine          ↦ is_busy engines engine ▷ (
+      True  ↦ (engines, []);
+      False ↦ commanded (engines {adding = Some (Starting engine)}) cards engine
+          (adding_command (card_of cards engine)))
+  engines, cards, LeavingForm engine            ↦ login_in cards engine ▷ (
+      Some (_, Main)          ↦ commanded engines cards engine CancelLogin;
+      Some (_, Extra account) ↦ commanded engines cards engine (RemoveAccount account);
+      None                    ↦ (engines {adding = None}, []))
+
+refused : Engines × EngineId × Problem → Engines
+  engines, engine, problem ↦
+      engines {troubles = (engine, problem) ∷ without engines.troubles engine}
+
+adding_command : Maybe EngineCard → EngineCommand
+  Some card  ↦ (pools_accounts card.engine, card.sign_in) ▷ (
+      (True, signing.SignedIn _ _) ↦ AddAccount;
+      _                            ↦ Login)
+  None       ↦ Login
+
+commanded : Engines × List EngineCard × EngineId × EngineCommand → Engines × List Request
+  engines, cards, engine, command ↦ lane ▷ (
+      Cancelling ↦ is_cancelling engines engine ▷ (
+          True  ↦ (engines, []);
+          False ↦ (
+              settled {cancelling = engine ∷ engines.cancelling},
+              [Order engine command Cancelling]));
+      Acting     ↦ is_busy engines engine ▷ (
+          True  ↦ (engines, []);
+          False ↦ (settled {busy = engine ∷ engines.busy}, [Order engine command Acting])))
+      where lane    = lane_of cards engine command,
+            settled = engines {troubles = without engines.troubles engine}
+
+lane_of : List EngineCard × EngineId × EngineCommand → Lane
+  _, _, CancelLogin                     ↦ Cancelling
+  cards, engine, RemoveAccount account  ↦ login_in cards engine = Some (account, Extra account) ▷ (
+      True  ↦ Cancelling;
+      False ↦ Acting)
+  _, _, _                               ↦ Acting
+
+login_in : List EngineCard × EngineId → Maybe (Text × Target)
+  cards, engine ↦ card_of cards engine ▷ (
+      Some card ↦ login_of card ▷ (Some (_, target) ↦ Some (named target, target); None ↦ None);
+      None      ↦ None)
+
+named : Target → Text
+  Main           ↦ ""
+  Extra account  ↦ account
+
+login_of : EngineCard → Maybe (signing.SignInState × Target)
+  card ↦ find_first ((card.sign_in, Main) ∷ map card.accounts (one ↦ (one.sign_in, Extra one.id)))
+      ((state, _) ↦ state ▷ (signing.LoggingIn _ _ _ ↦ True; _ ↦ False))
+
+adding_engine : Adding → EngineId
+  Starting engine  ↦ engine
+  _                ↦ Codex
+
+shows_form : Engines × EngineCard → Bool
+  engines, card ↦ ¬ is_cancelling engines card.engine
+      ∧ ((engines.adding ▷ (Some adding ↦ adding_engine adding = card.engine; None ↦ False))
+          ∨ login_of card ≠ None)
+
+done : Engines × EngineId × EngineCommand × Lane × Answer → Engines
+  engines, engine, command, lane, answer ↦ answer ▷ (
+      Given _    ↦ settled;
+      Denied why ↦ refused settled engine
+          (Problem ("Couldn't " ⧺ verb command ⧺ " " ⧺ display_name engine ⧺ ".") (Some why)))
+      where settled = lane ▷ (
+                Cancelling ↦ engines {cancelling = keep engines.cancelling (one ↦ one ≠ engine)};
+                Acting     ↦ engines {
+                    busy = keep engines.busy (one ↦ one ≠ engine),
+                    adding = engines.adding = Some (Starting engine) ▷ (
+                        True  ↦ None;
+                        False ↦ engines.adding)})
+
+version_choices : EngineCard → List Text
+  card ↦ card.install ▷ (
+      Installed version update ↦ added_last
+          (added_first
+              (map (keep card.versions (one ↦ ¬ one.is_unsupported ∨ one.version = version)) (one ↦
+                  one.version))
+              update)
+          version;
+      _                        ↦ [])
+
+added_first : List Text × Maybe Text → List Text
+  all, Some one  ↦ any all (other ↦ other = one) ▷ (True ↦ all; False ↦ one ∷ all)
+  all, None      ↦ all
+
+added_last : List Text × Text → List Text
+  all, one ↦ any all (other ↦ other = one) ▷ (True ↦ all; False ↦ all ⧺ [one])
+
+version_command : EngineCard × Text → Maybe EngineCommand
+  card, chosen ↦ card.install ▷ (
+      Installed version update ↦ chosen = version ▷ (
+          True  ↦ None;
+          False ↦ update = Some chosen ▷ (True ↦ Some Update; False ↦ Some (Use chosen)));
+      _                        ↦ None)
+
+installed : List (Text × Bool) × Maybe Text → EngineCard
+  versions, update ↦ EngineCard {
+      engine = Claude,
+      install = Installed "2" update,
+      sign_in = signing.SignedOut,
+      versions = map versions ((version, is_unsupported) ↦ Published version is_unsupported),
+      accounts = [],
+      primary_pooling = Included}
+
+offered : List (Text × Bool) × Maybe Text → List Text
+  versions, update ↦ version_choices (installed versions update)
+
+chosen : Text → Maybe EngineCommand
+  version ↦ version_command (installed [] (Some "3")) version
+
+test offered from "editor-settings src/settings/engine_view.rs"
+  ([], None)                                ↦ ["2"]
+  ([], Some "3")                            ↦ ["3", "2"]
+  ([("3", False), ("2", False)], Some "3")  ↦ ["3", "2"]
+  ([("1", True), ("2", True)], None)        ↦ ["2"]
+
+test chosen from "editor-settings src/settings/engine_view.rs"
+  "2"  ↦ None
+  "3"  ↦ Some Update
+  "1"  ↦ Some (Use "1")

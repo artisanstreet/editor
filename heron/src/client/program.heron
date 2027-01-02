@@ -2,6 +2,8 @@ gives Connecting, editor, connected
 
 use client/forge/book (News)
 use client/forge/courier (Errand, Couriering, couriered)
+use client/pages/pages (PageErrand)
+use client/pages/settings/state (SettingsErrand)
 use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
@@ -28,8 +30,9 @@ tone_of : State → Maybe Bool
       _            ↦ None)
 
 service : Errand → Maybe SystemAsk
-  PickProject  ↦ Some PickFolder
-  _            ↦ None
+  PickProject                      ↦ Some PickFolder
+  ForPage (ForSettings (Ask ask))  ↦ Some ask
+  _                                ↦ None
 
 struck : State × Stroke → Maybe Message
   state, stroke  ↦ Some Dismissed   when stroke.key = "escape" ∧ is_covered state

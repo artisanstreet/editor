@@ -9,6 +9,7 @@ use api/thread (
     Project, Run, StoredItem, Thread, is_live, is_unread, started_by, newest, thread_styles)
 use api/thread as api
 use client/finding (Hit)
+use client/models/engines (EngineCard, engine_cards)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
 use content (inline_text)
@@ -28,6 +29,7 @@ Book     = Book {
     waiting : List PendingItem,
     page : Maybe Page,
     offers : List Offer,
+    engines : List EngineCard,
     settings : Json,
     saved : Saved}
 Page     = Page {
@@ -44,7 +46,7 @@ News     = Loaded Book
          ⊎ Earlier Text ItemsPage
          ⊎ Fetched Text WorkSpan ItemsPage
          ⊎ Came Envelope
-         ⊎ Surveyed (List Offer)
+         ⊎ Surveyed (List Offer) (List EngineCard)
          ⊎ Made Text
          ⊎ Settled Project
          ⊎ Struck ℤ
@@ -65,7 +67,7 @@ Snapshot = Snapshot {
     engines : Json,
     settings : Json}
 
-no_book : Book = Book 0 [] empty empty [] None [] (Obj []) no_saved
+no_book : Book = Book 0 [] empty empty [] None [] [] (Obj []) no_saved
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
@@ -84,6 +86,7 @@ book_of : Snapshot → Book
       waiting = found.waiting,
       page = None,
       offers = offers_from found.engines,
+      engines = engine_cards found.engines,
       settings = found.settings,
       saved = saved_from found.settings}
 
@@ -115,7 +118,7 @@ heard : Book × News → Book
       Earlier thread page      ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
       Fetched thread span page ↦ on_page book thread (p ↦
           filled (p {work = keep p.work (other ↦ other.first ≠ span.first)}) page);
-      Surveyed offers          ↦ book {offers};
+      Surveyed offers engines  ↦ book {offers, engines};
       Came envelope            ↦
           changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;
       _                        ↦ book)
@@ -165,7 +168,9 @@ changed : Book × Change → Book
       SettingSaved key value  ↦ with_settings book (with_member book.settings key value);
       EngineChanged status _  ↦ book {
           offers = fold (offers_from (Arr [status])) book.offers (offers, fresh ↦ map offers (old ↦
-              old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old)))};
+              old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old))),
+          engines = fold (engine_cards (Arr [status])) book.engines (cards, fresh ↦
+              map cards (old ↦ old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old)))};
       _                       ↦ book)
 
 with_settings : Book × Json → Book

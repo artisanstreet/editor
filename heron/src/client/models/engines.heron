@@ -1,0 +1,85 @@
+gives EngineCard ⊎, PooledAccount ⊎, Published ⊎, engine_cards, card_of
+
+use api/engine (EngineId, engine_named)
+use api/install (InstallState)
+use api/plan (plan_in)
+use api/seat (Pooling)
+use api/sign_in as signing
+use json (at, count_at, is_true, text_at)
+use std/data/list (find_first, flat_map)
+use std/format/json (Json, member)
+
+Published     = Published {version : Text, is_unsupported : Bool}
+PooledAccount = PooledAccount {id : Text, sign_in : signing.SignInState, pooling : Pooling}
+EngineCard    = EngineCard {
+    engine : EngineId,
+    install : InstallState,
+    sign_in : signing.SignInState,
+    versions : List Published,
+    accounts : List PooledAccount,
+    primary_pooling : Pooling}
+
+engine_cards : Json → List EngineCard
+  value ↦ flat_map (items value) card_from
+
+card_of : List EngineCard × EngineId → Maybe EngineCard
+  cards, engine ↦ find_first cards (card ↦ card.engine = engine)
+
+items : Json → List Json
+  Arr all  ↦ all
+  _        ↦ []
+
+card_from : Json → List EngineCard
+  value ↦ text_at value "engine" ▷ (
+      None      ↦ [];
+      Some name ↦ engine_named name ▷ (
+          None        ↦ [];
+          Some engine ↦ [EngineCard {
+              engine,
+              install = install_in (at value "install"),
+              sign_in = sign_in_in (at value "sign_in"),
+              versions = flat_map (items (at value "versions")) version_in,
+              accounts = flat_map (items (at value "accounts")) account_in,
+              primary_pooling = pooling_in (text_at value "primary_pooling")}]))
+
+install_in : Json → InstallState
+  value ↦ text_at value "state" ▷ (
+      Some "downloading" ↦ Downloading {
+          version,
+          received = count_at value "received" ▷ (Some n ↦ n; None ↦ 0),
+          total = member value "total" ▷ (Some (Whole n) ↦ Some n; _ ↦ None)};
+      Some "verifying"   ↦ Verifying version;
+      Some "installed"   ↦ Installed {version, update = text_at value "update"};
+      Some "failed"      ↦ Failed (known_text value "message");
+      _                  ↦ Absent)
+      where version = known_text value "version"
+
+known_text : Json × Text → Text
+  value, key ↦ text_at value key ▷ (Some text ↦ text; None ↦ "")
+
+sign_in_in : Json → signing.SignInState
+  value ↦ text_at value "state" ▷ (
+      Some "signed_out" ↦ signing.SignedOut;
+      Some "logging_in" ↦ signing.LoggingIn {
+          url = text_at value "url",
+          code = text_at value "code",
+          accepts_code = is_true value "accepts_code"};
+      Some "signed_in"  ↦
+          signing.SignedIn {account = text_at value "account", plan = plan_in (at value "plan")};
+      Some "failed"     ↦ signing.Failed (known_text value "message");
+      _                 ↦ signing.Unknown)
+
+version_in : Json → List Published
+  value ↦ text_at value "version" ▷ (
+      Some version ↦ [Published version (is_true value "unsupported")];
+      None         ↦ [])
+
+account_in : Json → List PooledAccount
+  value ↦ text_at value "id" ▷ (
+      Some id ↦ [PooledAccount id (sign_in_in (at value "sign_in"))
+          (pooling_in (text_at value "pooling"))];
+      None    ↦ [])
+
+pooling_in : Maybe Text → Pooling
+  Some "excluded"  ↦ Excluded
+  _                ↦ Included

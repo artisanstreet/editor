@@ -154,15 +154,13 @@ tiled_row : Maybe (Element Message) × Element Message × Maybe (Element Message
       (frame {
           width = full,
           shrink = 0.0,
-          gap = Pixels 16.0,
-          align = Centred,
-          pack = Between,
+          align = is_padded ▷ (True ↦ Centred; False ↦ Leading),
           least_height = Pixels 64.0,
           padding = Sides (Pixels 20.0) (Pixels room) (Pixels 20.0) (Pixels room)})
-      [
+      [box (frame {width = full, gap = Pixels 16.0, align = Centred, pack = Between}) [
           box (frame {gap = Pixels 14.0, align = Centred, least_width = none})
               (listed front ⧺ [text]),
-          box (frame {shrink = 0.0, gap = Pixels 8.0, align = Centred}) (listed control)]
+          box (frame {shrink = 0.0, gap = Pixels 8.0, align = Centred}) (listed control)]]
       where room = is_padded ▷ (True ↦ 14.0; False ↦ 10.0)
 
 block : Element Message → Element Message
@@ -377,6 +375,12 @@ sheen : Tones → Element Message
 
 icon_button : Tones × Text × Weight × Drawing × F64 × F64 × Bool × Message → Element Message
   t, key, weight, drawing, width, height, is_ready, message ↦
+      inked_button t key weight drawing (weight ▷ (Primary ↦ white; _ ↦ (carve t).dim)) width height
+          is_ready message
+
+inked_button : Tones × Text × Weight × Drawing × Colour × F64 × F64 × Bool × Message
+    → Element Message
+  t, key, weight, drawing, ink, width, height, is_ready, message ↦
       keyed key
           (dimmed is_ready
               (pressing
@@ -387,9 +391,7 @@ icon_button : Tones × Text × Weight × Drawing × F64 × F64 × Bool × Messag
                           shrink = 0.0,
                           align = Centred,
                           pack = AtMiddle})
-                      [icon drawing (height < 36.0 ▷ (True ↦ 16.0; False ↦ 15.0)) (weight ▷ (
-                          Primary ↦ white;
-                          _       ↦ (carve t).dim))])
+                      [icon drawing (height < 36.0 ▷ (True ↦ 16.0; False ↦ 15.0)) ink])
                   message))
 
 gear : Tones × Text × Bool × Message × List Line → Element Message
@@ -536,38 +538,40 @@ footed : Maybe (Element Message) × List (Element Message) → Element Message
           pack = start ▷ (Some _ ↦ Between; None ↦ AtEnd)})
       (listed start ⧺ [actions all])
 
-dialog : Tones × Text × F64 × F64 × Message × List (Element Message) → Element Message
-  t, name, width, space, leaving, parts ↦ (pressing
-      (floating
-          (box
-              (frame {
-                  pinned = Some (Sides none none none none),
-                  align = Centred,
-                  pack = AtMiddle,
-                  padding = even 16.0})
-              [raised_card t 18.4 t.background
-                  (column {width = Pixels width, most_height = full, padding = even 8.0})
-                  [
-                      box
-                          (frame {
-                              width = full,
-                              height = Pixels 56.0,
-                              margin = Sides none none none (Pixels 8.0),
-                              shrink = 0.0,
-                              align = Centred,
-                              padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
-                          [
-                              box growing [phrase name words.heading],
-                              (icon_button t "dialog close" Quiet glyphs.close 32.0 32.0 True
-                                  leaving)],
-                      raised_card t 10.4 t.card
-                          (column {width = full, clips = True, least_height = none})
-                          [(box (column {width = full, padding = even 12.0}) [stacked space parts])
-                              {
-                                  key = Some ("dialog " ⧺ name),
-                                  slides = Some (Slide False (_ ↦ []))}]]]))
-      leaving)
-      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+dialog : Tones × Text × F64 × F64 × Message × Message × List (Element Message) → Element Message
+  t, name, width, space, leaving, outside, parts ↦
+      (pressing
+          (floating
+              (box
+                  (frame {
+                      pinned = Some (Sides none none none none),
+                      align = Centred,
+                      pack = AtMiddle,
+                      padding = even 16.0})
+                  [raised_card t 18.4 t.background
+                      (column {width = Pixels width, most_height = full, padding = even 8.0})
+                      [
+                          box
+                              (frame {
+                                  width = full,
+                                  height = Pixels 56.0,
+                                  margin = Sides none none none (Pixels 8.0),
+                                  shrink = 0.0,
+                                  align = Centred,
+                                  padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+                              [
+                                  box growing [phrase name words.heading],
+                                  (inked_button t "dialog close" Quiet glyphs.close t.text 32.0 32.0
+                                      True leaving)],
+                          raised_card t 10.4 t.card
+                              (column {width = full, clips = True, least_height = none})
+                              [(box (column {width = full, padding = even 12.0}) [stacked space
+                                  parts])
+                                  {
+                                      key = Some ("dialog " ⧺ name),
+                                      slides = Some (Slide False (_ ↦ []))}]]]))
+          outside)
+          {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
 
 raised_card : Tones × F64 × Colour × Frame × List (Element Message) → Element Message
   t, radius, colour, place, children ↦ (pressing (box place (children ⧺ [behind (edging t radius)]))

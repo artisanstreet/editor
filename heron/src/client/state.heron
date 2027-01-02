@@ -203,7 +203,7 @@ taken : State × Message → State × List Errand
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
   state, Founded path           ↦ (state, [Found path])
   state, Dismissed              ↦ (state.menu, state.naming, state.settings) ▷ (
-      (Shut, None, True) ↦ holds_escape state.pages.settings ▷ (
+      (Shut, None, True) ↦ holds_escape state.pages.settings state.book ▷ (
           True  ↦ paged state (pages.step state.pages state.book state.now (ToSettings Backed));
           False ↦ paged (state {settings = False})
               (pages.left state.pages state.book state.now Settings));

@@ -1,4 +1,5 @@
-gives say, forge_value, is_switched, forge_switch, select, problem, told_problem, gear_of, unfolding
+gives say, forge_value, is_switched, forge_switch, select, select_by, problem, told_problem,
+    gear_of, unfolding
 
 use api/setting (is_on, setting_named, switch_in)
 use client/icons as icons
@@ -34,8 +35,13 @@ forge_switch : Tones × State × Text → Element Message
       where is_lit = is_switched state key
 
 select : Tones × State × Text × F64 × Text × List (Text × Bool × Message) → Element Message
-  t, state, key, width, shown, all ↦ picker t key width shown is_open
-      (say (Unrolled (is_open ▷ (True ↦ None; False ↦ Some key))))
+  t, state, key, width, shown, all ↦
+      select_by t state key width shown (say (Unrolled (Some key))) all
+
+select_by : Tones × State × Text × F64 × Text × Message × List (Text × Bool × Message)
+    → Element Message
+  t, state, key, width, shown, opening, all ↦ picker t key width shown is_open
+      (is_open ▷ (True ↦ say (Unrolled None); False ↦ opening))
       (map all ((name, is_chosen, message) ↦ option t name is_chosen message))
       where is_open = state.pages.settings.menu = Some key
 

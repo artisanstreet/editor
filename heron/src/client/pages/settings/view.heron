@@ -17,7 +17,9 @@ use client/pages/settings/searching (Detail, Hit, Row, Body, Section, Source, se
 use client/pages/settings/state (SettingsState, SettingsMessage)
 use client/pages/settings/threads/view as threads
 use client/pages/settings/memories/view as memories
+use client/pages/settings/engines/view as engines
 use client/pages/settings/prompt/view as prompt
+use client/pages/settings/servers/view as servers
 use client/pages/settings/skills/view as skills
 use client/pages/settings/writes (Trouble, troubles)
 use client/parts (full, none, column, filling, growing, at, cover, behind, same, pressing)
@@ -46,9 +48,17 @@ view : Tones × State → Element Message
               align = Centred,
               pack = AtMiddle,
               padding = Sides (Pixels 20.0) (Pixels 58.0) (Pixels 20.0) (Pixels 58.0)})
-          [dialog t state])
+          (dialog t state ∷ forms t state))
       Dismissed)
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+forms : Tones × State → List (Element Message)
+  t, state ↦ is_away state ▷ (
+      True  ↦ [];
+      False ↦ state.pages.settings.place ▷ (
+          Servers     ↦ servers.server_form t state;
+          OfEngine id ↦ engines.account_form t state id;
+          _           ↦ []))
 
 dialog : Tones × State → Element Message
   t, state ↦ (pressing
@@ -271,6 +281,8 @@ sections_of : Tones × State × Place → List (Section (Element Message))
   t, state, GlobalPrompt  ↦ prompt.sections t state
   t, state, Memory        ↦ memories.sections t state
   t, state, Skills        ↦ skills.sections t state
+  t, state, Servers       ↦ servers.sections t state
+  t, state, OfEngine id   ↦ engines.sections t state id
   _, _, _                 ↦ []
 
 outage = "Forge isn't reachable right now. This page comes back as soon as it reconnects."

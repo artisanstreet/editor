@@ -2,6 +2,8 @@ gives Request ⊎, Answer ⊎, Problem ⊎, Turning ⊎, route, turning_name
 
 use api/memory (scope_path, Scope)
 use api/listing (ThreadCursor)
+use api/engine (EngineId, engine_name)
+use client/pages/settings/engines/commands (EngineCommand, Lane, command_json)
 use std/format/json (Json)
 use std/protocol/url (query_text)
 
@@ -19,6 +21,10 @@ Request = SaveSetting {key : Text, value : Json}
         ⊎ ForgetMemory Scope Text
         ⊎ ListSkills
         ⊎ TurnSkill Text Turning
+        ⊎ ChangeServers {mutation : Json, closes : Bool}
+        ⊎ SignOutServer Text
+        ⊎ CancelSignIn Text
+        ⊎ Order EngineId EngineCommand Lane
 
 Answer  = Given Json ⊎ Denied Text
 Problem = Problem {headline : Text, detail : Maybe Text}
@@ -45,6 +51,13 @@ route : Request → Text × Text × Maybe Json
   ListSkills                                ↦ ("GET", "/skills/catalog", None)
   TurnSkill id turning                      ↦
       ("POST", "/skills/" ⧺ id ⧺ "/" ⧺ turning_name turning, Some (Obj []))
+  ChangeServers mutation _                  ↦ ("PATCH", "/mcp", Some mutation)
+  SignOutServer server                      ↦
+      ("POST", "/mcp/sign-out", Some (Obj [("server", Str server)]))
+  CancelSignIn state                        ↦
+      ("POST", "/mcp/sign-in/cancel", Some (Obj [("state", Str state)]))
+  Order engine command _                    ↦
+      ("POST", "/engines/" ⧺ engine_name engine ⧺ "/commands", Some (command_json command))
 
 archive_query : Maybe ThreadCursor → List (Text × Text)
   before ↦ [("archived", "true"), ("compact", "true"), ("limit", decimal archive_page)]
