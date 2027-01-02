@@ -67,7 +67,7 @@ News = Asked Job
 
 Stage = Ticketing ⊎ Admitting Text ⊎ Talking Channel
 
-Near = Near {line : Connection, wire : Wire, reader : Running 𝟙}
+Near = Near {line : Connection, wire : Wire}
 
 Conn = Conn {
     route : ℤ,
@@ -75,6 +75,7 @@ Conn = Conn {
     road : Road,
     lane : Lane,
     near : Maybe Near,
+    dialer : Maybe (Running 𝟙),
     is_flowing : Bool,
     secrets : Secrets,
     stage : Stage,
@@ -290,9 +291,7 @@ near_conn : Fleet × ℤ → Maybe (Conn × Near)
 
 met : Fleet × Conn × Dialed → Task Fleet needs Connecting
   fleet, conn, found ⇒
-    ← post fleet.news (CameNear conn.route [])
-    reader ← start (near_read found.line fleet.news conn.route)
-    conn   = conn {near = Some (Near {line = found.line, wire = found.wire, reader})}
+    conn   = conn {near = Some (Near {line = found.line, wire = found.wire})}
     ticket = conn.stage ▷ (Admitting ticket ↦ ticket; _ ↦ "")
     ⇒ greeted (with_conn fleet conn) conn (ticket_hash ticket)
 
@@ -397,6 +396,7 @@ begun : Fleet × Job → Task Fleet needs Connecting
         road = job.ask.road,
         lane = job.ask.lane,
         near = None,
+        dialer = None,
         is_flowing = False,
         secrets = Secrets {own, once, signing},
         stage = Ticketing,
@@ -433,16 +433,22 @@ ticketed : Fleet × Conn × Ticket → Task Fleet needs Connecting
 
 straight : Fleet × Conn × Text × Text → Task Fleet needs Connecting
   fleet, conn, ticket, address ⇒
-    at ← moment ()
-    _  ← start (dialed_near address fleet.news conn.route)
-    ! with_conn fleet (conn {stage = Admitting ticket, due = Some (at + open_patience)})
+    at     ← moment ()
+    dialer ← start (dialed_near address fleet.news conn.route)
+    ! with_conn fleet
+        (conn {stage = Admitting ticket, dialer = Some dialer, due = Some (at + open_patience)})
 
 dialed_near : Text × Mailbox News × ℤ → Task 𝟙 needs Dialing
   address, news, route ⇒
-    told ← dialed ("ws://" ⧺ address) limits open_patience ▷ (
-        found ↦ Met route (Some found) "";
-        ✗ why ↦ Met route None ("connect to " ⧺ address ⧺ ": " ⧺ why))
-    ⇒ post news told
+    ⇒ dialed ("ws://" ⧺ address) limits open_patience ▷ (
+        found ⇒ near_kept found news route;
+        ✗ why ⇒ post news (Met route None ("connect to " ⧺ address ⧺ ": " ⧺ why)))
+
+near_kept : Dialed × Mailbox News × ℤ → Task 𝟙 needs receive_within
+  found, news, route ⇒
+    ← post news (Met route (Some found) "")
+    ← post news (CameNear route [])
+    ⇒ near_read found.line news route
 
 hosted : Fleet × Conn × Text → Task Fleet needs Connecting
   fleet, conn, ticket ⇒
@@ -784,21 +790,19 @@ delivered : Fleet × Conn × Job × Json → Task Fleet needs Connecting
         Streaming _ ↦ let_go fleet conn)
 
 let_go : Fleet × Conn → Task Fleet needs Connecting
-  fleet, conn ⇒ ⇒ (conn.road, conn.near) ▷ (
-      (Hosted, _)    ↦ conn.stage ▷ (
-          Ticketing ↦ answer (without_conn fleet conn);
-          _         ↦ said (without_conn fleet conn)
-              (Obj [("_tag", Str "Close"), ("route", Whole conn.route)]));
-      (_, Some near) ↦ near_left (without_conn fleet conn) near;
-      _              ↦ answer (without_conn fleet conn))
+  fleet, conn ⇒ ⇒ (conn.road, conn.stage) ▷ (
+      (Hosted, Ticketing) ↦ answer (without_conn fleet conn);
+      (Hosted, _)         ↦
+          said (without_conn fleet conn) (Obj [("_tag", Str "Close"), ("route", Whole conn.route)]);
+      _                   ↦ near_left (without_conn fleet conn) conn)
 
 without_conn : Fleet × Conn → Fleet
   fleet, conn ↦ fleet {conns = maps.drop fleet.conns conn.route}
 
-near_left : Fleet × Near → Task Fleet needs close
-  fleet, near ⇒
-    ← stop near.reader
-    ⇒ hung_up fleet near.line
+near_left : Fleet × Conn → Task Fleet needs close
+  fleet, conn ⇒
+    ← conn.dialer ▷ (Some dialer ↦ stop dialer; None ↦ answer ())
+    ⇒ conn.near ▷ (Some near ↦ hung_up fleet near.line; None ↦ answer fleet)
 
 call_words : Ask × Text → Text
   ask, why ↦ "call " ⧺ ask.method ⧺ " " ⧺ ask.path ⧺ " on machine " ⧺ ask.peer.id ⧺ ": "
