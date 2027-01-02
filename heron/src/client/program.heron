@@ -12,6 +12,8 @@ use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
+use client/sidebar/fold as folds
+use client/sidebar/fold (Nudge)
 use client/pages/usage/errands (zone_here)
 use std/format/json (Json)
 use client/pages/pages as pages
@@ -40,7 +42,9 @@ editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0
     service,
     picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
     taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
-    shaded = (is_dark ↦ Some (Shaded is_dark))}
+    shaded = (is_dark ↦ Some (Shaded is_dark)),
+    moves = (state ↦ folds.is_moving state.sidebar),
+    passed = (now ↦ Some (Beating now))}
 
 origins_of : Parcel → List Origin
   Files paths       ↦ map paths (path ↦ AtPath path)
@@ -68,17 +72,22 @@ struck : State × Stroke → Maybe Message
 
 plainly_struck : State × Stroke → Maybe Message
   state, stroke  ↦ Some Dismissed                    when stroke.key = "escape" ∧ is_covered state
+  state, stroke  ↦ Some (Folding (Seeking False))
+      when stroke.key = "escape" ∧ folds.is_seeking state.sidebar
   state, stroke  ↦ skimmed state.menu state stroke   when is_skimming state.menu
   state, stroke  ↦ state.place ▷ (Visiting page ↦ struck_on state page stroke; _ ↦ None)
 
 shortcut : Stroke → Maybe Message
-  Stroke key command control False False  ↦ key ▷ (
+  Stroke key command control False False  ↦ pressed_with key   when command ∨ control
+  _  ↦ None
+
+pressed_with : Text → Maybe Message
+  key ↦ key ▷ (
+      "b" ↦ Some (Folding Toggled);
       "k" ↦ Some Summoned;
       "n" ↦ Some Renewed;
       "," ↦ Some (Visited Settings);
       _   ↦ None)
-      when command ∨ control
-  _  ↦ None
 
 is_skimming : Menu → Bool
   Outline _ _  ↦ True

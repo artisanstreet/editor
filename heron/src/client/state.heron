@@ -50,6 +50,8 @@ use client/talk/passages (wanted)
 use client/talk/outline (Marker, current)
 use client/talk/turns (missing_work, opens_turn, rows_of)
 use client/theme (Mode, mode_in)
+use client/sidebar/fold as folds
+use client/sidebar/fold (Sidebar, Nudge)
 use json (text_at, with_member)
 use content (Rows)
 use item (Answer, Decision)
@@ -111,6 +113,7 @@ State      = State {
     mention : Mention,
     is_writing : Bool,
     is_parted : Bool,
+    sidebar : Sidebar,
     composer_height : F64}
 Reveal     = ToSection ⊎ JustSeen
 Mention    = Mention {
@@ -159,6 +162,8 @@ Message    = Heard News
            ⊎ Configuring places.Place
            ⊎ Departed
            ⊎ Summoned
+           ⊎ Folding Nudge
+           ⊎ Beating F64
            ⊎ Steered Steer
            ⊎ MovedTo Text
            ⊎ Paged PageMessage
@@ -193,7 +198,7 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] no_lineup None no_tools None no_mention False False 0.0
+    0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -277,7 +282,16 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦ equipped (stepped (unequipped state message) message)
+  state, message ↦ equipped (stepped (unequipped (put_away state message) message) message)
+
+put_away : State × Message → State
+  state, message ↦ message ▷ (
+      Picked _   ↦ found;
+      Jumped _ _ ↦ found;
+      Renewed    ↦ found;
+      Visited _  ↦ found;
+      _          ↦ state)
+      where found = state {sidebar = folds.nudged state.sidebar (Seeking False)}
 
 palette_entries : State × Palette → List Entry
   state, palette ↦
@@ -632,6 +646,8 @@ taken : State × Message → State × List Errand
           menu = Shut,
           calls = state.calls + 1},
       [])
+  state, Folding nudge          ↦ (state {sidebar = folds.nudged state.sidebar nudge}, [])
+  state, Beating now            ↦ (state {sidebar = folds.ticked state.sidebar now}, [])
   state, Steered steer          ↦ state.palette ▷ (
       Some palette ↦ hunted state palette steer;
       None         ↦ (state, []))

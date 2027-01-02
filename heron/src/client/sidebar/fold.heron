@@ -1,0 +1,109 @@
+gives Sidebar ⊎, Nudge ⊎, unfolded, nudged, ticked, is_moving, is_open, is_seeking, width, blend,
+    open_width, shut_width, finding
+
+use client/sidebar/slide as slides
+use client/sidebar/slide (Slide, resting, bound_for)
+use client/sidebar/wordmark as wordmarks
+use client/sidebar/wordmark (Wordmark)
+use std/number/float (maximum, minimum, equal, show_float)
+
+Sidebar = Sidebar {
+    is_wanted : Bool,
+    is_squeezed : Bool,
+    room : F64,
+    width : Slide,
+    search : Slide,
+    mark : Wordmark}
+Nudge   = Toggled ⊎ Seeking Bool ⊎ Pointed Bool ⊎ Fitted F64
+
+open_width = 336.0
+
+shut_width = 82.827
+
+collapse_below = 960.0
+
+restore_at = 992.0
+
+least_sheet = 612.0
+
+resizing = 0.3
+
+unfolded : F64 → Sidebar
+  room ↦ Sidebar True False room (resting open_width) (resting 0.0) wordmarks.artisan
+
+nudged : Sidebar × Nudge → Sidebar
+  sidebar, nudge ↦ nudge ▷ (
+      Toggled        ↦ sidebar.is_squeezed ▷ (
+          True  ↦ sidebar;
+          False ↦ resized (sidebar {is_wanted = ¬ sidebar.is_wanted, search = resting 0.0}));
+      Seeking wanted ↦ (wanted ∧ ¬ is_open sidebar) ▷ (
+          True  ↦ sidebar {search = bound_for sidebar.search 1.0 0.25};
+          False ↦ sidebar {search = bound_for sidebar.search 0.0 0.15});
+      Pointed True   ↦ sidebar {mark = wordmarks.entered sidebar.mark};
+      Pointed False  ↦ sidebar {mark = wordmarks.leaving sidebar.mark};
+      Fitted room    ↦ fitted sidebar room)
+
+fitted : Sidebar × F64 → Sidebar
+  sidebar, room ↦ resized (next {search = is_open next ▷ (True ↦ resting 0.0; False ↦ next.search)})
+      where next = sidebar {
+                room,
+                is_squeezed = room < (sidebar.is_squeezed ▷ (
+                    True  ↦ restore_at;
+                    False ↦ collapse_below))}
+
+resized : Sidebar → Sidebar
+  sidebar ↦ sidebar {
+      width = bound_for sidebar.width (is_open sidebar ▷ (True ↦ open_width; False ↦ shut_width))
+          resizing}
+
+ticked : Sidebar × F64 → Sidebar
+  sidebar, now ↦ sidebar {
+      width = slides.slid sidebar.width now,
+      search = slides.slid sidebar.search now,
+      mark = wordmarks.advanced sidebar.mark now}
+
+is_moving : Sidebar → Bool
+  sidebar ↦ slides.is_moving sidebar.width
+      ∨ slides.is_moving sidebar.search
+      ∨ wordmarks.is_scrambling sidebar.mark
+
+is_open : Sidebar → Bool
+  sidebar ↦ sidebar.is_wanted ∧ ¬ sidebar.is_squeezed
+
+is_seeking : Sidebar → Bool
+  sidebar ↦ sidebar.search.until > 0.5 ∨ slides.is_moving sidebar.search
+
+width : Sidebar → F64
+  sidebar ↦ minimum (slides.shown sidebar.width)
+      (maximum shut_width (minimum open_width (sidebar.room - least_sheet)))
+
+blend : Sidebar → F64
+  sidebar ↦ maximum (-1.0)
+      (minimum 1.0 (2.0 * (width sidebar - shut_width) / (open_width - shut_width) - 1.0))
+
+finding : Sidebar → F64
+  sidebar ↦ slides.shown sidebar.search
+
+settled : Sidebar → Sidebar
+  sidebar ↦ ticked (ticked sidebar 0.0) 9.0
+
+wide_after : List Nudge → List (Bool × Bool)
+  nudges ↦ steps (unfolded 1200.0) nudges
+
+steps : Sidebar × List Nudge → List (Bool × Bool)
+  _, []                  ↦ []
+  sidebar, nudge ∷ rest  ↦ settled (nudged sidebar nudge) ▷ (next ↦
+      (is_open next, equal (width next) open_width) ∷ steps next rest)
+
+test wide_after from "editor-aqua tests/frame/sidebar.rs"
+  [Fitted 900.0, Toggled, Fitted 980.0, Fitted 1000.0]  ↦
+      [(False, False), (False, False), (False, False), (True, True)]
+  [Toggled, Fitted 720.0, Fitted 1200.0, Toggled]       ↦
+      [(False, False), (False, False), (False, False), (True, True)]
+
+sheet_beside : List F64 → List Text
+  rooms ↦
+      map rooms (room ↦ show_float (room - 12.0 - width (nudged (unfolded 1200.0) (Fitted room))))
+
+test sheet_beside from "editor-aqua tests/frame/sidebar.rs"
+  [720.0] ↦ ["600.0"]

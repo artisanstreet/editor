@@ -18,6 +18,7 @@ use client/pages/settings/view as settings
 use client/moving (growing_from)
 use client/parts (full, none, column, growing, cover, at, behind, same, pressing, floating)
 use client/shapes (ridge, pane)
+use client/sidebar/fold (is_open, shut_width)
 use client/owner (Owner)
 use client/palette/view (palette_dialog)
 use client/portrait (portrait)
@@ -111,7 +112,7 @@ owner_menu : Tones × State → Element Message
       (floating
           (carded t 10.4 (sheet_shade t) t.sheet
               (column {
-                  pinned = Some (Sides (Pixels 8.0) Auto Auto (Pixels 60.0)),
+                  pinned = Some (Sides (Pixels left) Auto Auto (Pixels 60.0)),
                   width = Pixels 316.0,
                   padding = even 6.0,
                   shrink = 0.0})
@@ -128,6 +129,7 @@ owner_menu : Tones × State → Element Message
                   ⧺ (is_local state.pages.settings.account ▷ (
                       True  ↦ [];
                       False ↦ [away state (option t "Sign out" glyphs.logout Departed)])))))
+      where left = is_open state.sidebar ▷ (True ↦ 8.0; False ↦ (shut_width - 40.0) * 0.5)
 
 away : State × Element Message → Element Message
   state, element ↦ state.pages.usage.hovered ▷ (
@@ -165,12 +167,7 @@ owner_face : Tones × Owner → Element Message
           icon icons.step_right 12.0 t.muted]
 
 wide_divider : Tones → Element Message
-  t ↦ box
-      (column {
-          shrink = 0.0,
-          margin = Sides (Pixels (-6.0)) none (Pixels (-6.0)) none,
-          padding = Sides none (Pixels 4.0) none (Pixels 4.0)})
-      [seams t]
+  t ↦ box (column {shrink = 0.0, padding = Sides none (Pixels 4.0) none (Pixels 4.0)}) [seams t]
 
 carded : Tones × F64 × List Halo × Colour × Frame × List (Element Message) → Element Message
   t, radius, halos, colour, place, children ↦ (pressing

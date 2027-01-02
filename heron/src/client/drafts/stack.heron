@@ -22,12 +22,12 @@ card_height = 32.0
 
 deepest = 2
 
-stack : Tones × State → List (Element Message)
-  t, state ↦ unfinished kept (shown_home state) ▷ (
+stack : Tones × State × F64 → List (Element Message)
+  t, state, wide ↦ unfinished kept (shown_home state) ▷ (
       []     ↦ [];
       drafts ↦ [(box
           (frame {
-              width = Pixels 314.0,
+              width = Pixels wide,
               height = Pixels (height_of (#drafts) is_open),
               most_height = Share 0.5,
               shrink = 0.0,
