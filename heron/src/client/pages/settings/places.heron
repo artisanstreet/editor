@@ -1,0 +1,66 @@
+gives Place ⊎, label, hints, tools, needs_forge
+
+use api/engine (EngineId, display_name)
+use client/pages/settings/glyphs as glyphs
+use vector/drawing (Drawing)
+
+Place = General
+      ⊎ Account
+      ⊎ About
+      ⊎ Computers
+      ⊎ Threads
+      ⊎ GlobalPrompt
+      ⊎ Memory
+      ⊎ Servers
+      ⊎ Skills
+      ⊎ Browser
+      ⊎ ModelOptions
+      ⊎ OfEngine EngineId
+
+tools : List (Place × Drawing) = [
+    (General, glyphs.gear),
+    (Account, glyphs.user),
+    (About, glyphs.info),
+    (Computers, glyphs.laptop),
+    (Threads, glyphs.messages),
+    (GlobalPrompt, glyphs.file_text),
+    (Memory, glyphs.brain),
+    (Servers, glyphs.plug),
+    (Skills, glyphs.tool),
+    (Browser, glyphs.world)]
+
+label : Place → Text
+  General          ↦ "General"
+  Account          ↦ "Account"
+  About            ↦ "About"
+  Computers        ↦ "Computers"
+  Threads          ↦ "Threads"
+  GlobalPrompt     ↦ "Global Prompt"
+  Memory           ↦ "Memory"
+  Servers          ↦ "MCPs"
+  Skills           ↦ "Skills"
+  Browser          ↦ "Browser"
+  ModelOptions     ↦ "Model options"
+  OfEngine engine  ↦ display_name engine
+
+hints : Place → Text
+  General         ↦ "preferences"
+  Account         ↦ "profile identity avatar"
+  About           ↦ "version"
+  Computers       ↦ "machines forges"
+  Threads         ↦ "conversations agents"
+  GlobalPrompt    ↦ "system instructions"
+  Memory          ↦ "memories remember recall forget"
+  Servers         ↦ "tools extensions"
+  Skills          ↦ "extensions marketplace"
+  Browser         ↦ "extensions helium chrome edge brave chromium tabs"
+  ModelOptions    ↦ ""
+  OfEngine Codex  ↦ "engine harness codex openai"
+  OfEngine _      ↦ "engine harness"
+
+needs_forge : Place → Bool
+  General    ↦ False
+  Account    ↦ False
+  About      ↦ False
+  Computers  ↦ False
+  _          ↦ True

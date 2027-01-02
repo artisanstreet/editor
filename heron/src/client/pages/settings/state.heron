@@ -1,15 +1,62 @@
-gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, first, opened, step
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, first, opened, step, holds_escape
 
 use client/forge/book (Book)
+use client/pages/settings/places (Place)
+use client/pages/settings/requests (Request, Answer)
+use client/pages/settings/writes (Writes, no_writes, write, settled, dismissed)
+use std/data/list (any)
+use std/format/json (Json)
 
-SettingsState   = SettingsState {is_shown : Bool}
+SettingsState   = SettingsState {
+    place : Place,
+    query : Text,
+    widened : List (Place × Maybe Text),
+    menu : Maybe Text,
+    told : Maybe Text,
+    writes : Writes}
 SettingsMessage = Left
-SettingsErrand  = SettingsErrand Text
+                ⊎ Backed
+                ⊎ Went Place
+                ⊎ Hunted Text
+                ⊎ Widened Place (Maybe Text)
+                ⊎ Unrolled (Maybe Text)
+                ⊎ Telling Text
+                ⊎ Setting Text Json
+                ⊎ Waved Text
+                ⊎ Answered Request Answer
+SettingsErrand  = Call Request
 
-first : SettingsState = SettingsState False
+first : SettingsState = SettingsState General "" [] None None no_writes
 
 opened : SettingsState × Book → SettingsState × List SettingsErrand
-  state, _ ↦ (state {is_shown = True}, [])
+  state, _ ↦ (state {query = "", widened = [], menu = None}, [])
+
+holds_escape : SettingsState → Bool
+  state ↦ state.menu ≠ None
 
 step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
-  state, _, _, Left ↦ (state {is_shown = False}, [])
+  state, _, _, Left                          ↦ (state {menu = None, told = None}, [])
+  state, _, _, Backed                        ↦ (state {menu = None}, [])
+  state, _, _, Went place                    ↦
+      (state {place, query = "", widened = [], menu = None, told = None}, [])
+  state, _, _, Hunted query                  ↦ (state {query, widened = [], menu = None}, [])
+  state, _, _, Widened place title           ↦
+      (state {widened = (place, title) ∷ state.widened}, [])
+  state, _, _, Unrolled menu                 ↦ (state {menu}, [])
+  state, _, _, Telling name                  ↦
+      (state {told = state.told = Some name ▷ (True ↦ None; False ↦ Some name)}, [])
+  state, book, _, Setting key value          ↦
+      saving (state {menu = None}) key (write state.writes book.settings key value)
+  state, _, _, Waved key                     ↦ (state {writes = dismissed state.writes key}, [])
+  state, book, now, Answered request answer  ↦ answered state book now request answer
+
+saving : SettingsState × Text × (Writes × Maybe Json) → SettingsState × List SettingsErrand
+  state, key, (writes, sent) ↦ (
+      state {writes},
+      sent ▷ (Some value ↦ [Call (SaveSetting key value)]; None ↦ []))
+
+answered : SettingsState × Book × ℤ × Request × Answer → SettingsState × List SettingsErrand
+  state, _, _, SaveSetting key value, answer ↦
+      saving state key (settled state.writes value key (answer ▷ (
+          Given _    ↦ None;
+          Denied why ↦ Some why)))

@@ -12,6 +12,7 @@ use client/finding (Hit)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
+use client/pages/settings/state (holds_escape, SettingsMessage)
 use client/forge/courier (Errand, Amendment)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
@@ -199,8 +200,10 @@ taken : State × Message → State × List Errand
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
   state, Founded path           ↦ (state, [Found path])
   state, Dismissed              ↦ (state.menu, state.naming, state.settings) ▷ (
-      (Shut, None, True) ↦
-          paged (state {settings = False}) (pages.left state.pages state.book state.now Settings);
+      (Shut, None, True) ↦ holds_escape state.pages.settings ▷ (
+          True  ↦ paged state (pages.step state.pages state.book state.now (ToSettings Backed));
+          False ↦ paged (state {settings = False})
+              (pages.left state.pages state.book state.now Settings));
       _                  ↦ (state {menu = Shut, naming = None}, []))
   state, Stayed                 ↦ (state, [])
   state, Neared                 ↦ reached state
@@ -209,7 +212,8 @@ taken : State × Message → State × List Errand
   state, Preferred preferences  ↦ (state {preferences}, [])
   state, Flipped                ↦ preferring state "theme" (Str (flipped (mode_here state)))
   state, Visited Settings       ↦ visited (state {settings = True}) Settings
-  state, Visited page           ↦ visited (state {place = Visiting page, trouble = None}) page
+  state, Visited page           ↦
+      visited (state {place = Visiting page, settings = False, trouble = None}) page
   state, Paged message          ↦ paged state (pages.step state.pages state.book state.now message)
   state, Preferring key value   ↦ preferring state key value
   state, Looked query           ↦ (state {query}, [LookUp query])

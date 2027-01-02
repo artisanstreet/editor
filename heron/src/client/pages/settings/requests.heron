@@ -1,0 +1,9 @@
+gives Request ⊎, Answer ⊎, route
+
+use std/format/json (Json)
+
+Request = SaveSetting {key : Text, value : Json}
+Answer  = Given Json ⊎ Denied Text
+
+route : Request → Text × Text × Maybe Json
+  SaveSetting key value ↦ ("PUT", "/settings/" ⧺ key, Some value)

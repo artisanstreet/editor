@@ -1,0 +1,61 @@
+gives sections
+
+use client/pages/settings/controls (say, forge_switch, forge_value, select)
+use client/pages/settings/searching (Detail, Row, Section, described, rows, setting)
+use client/pages/settings/state (SettingsMessage)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element)
+use std/format/json (Json)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [recovery t state, subagents t state, assistance t state, cleanup t state]
+
+switched : Tones × State × Text × Text × Text → Row (Element Message)
+  t, state, key, name, about ↦ described name "" about WhenMatched (forge_switch t state key)
+
+recovery : Tones × State → Section (Element Message)
+  t, state ↦ rows "Recovery & Continuation" [
+      switched t state "retry_when_overloaded" "Keep retrying when overloaded"
+          "When the model is overloaded, Artisan keeps rescheduling the thread until the turn finishes.",
+      switched t state "continue_after_usage_limit" "Continue when usage limit resets"
+          "A thread that stopped at the usage limit continues once the limit resets.",
+      switched t state "continue_after_restart" "Continue after a restart"
+          "Threads stopped by a shutdown or restart continue automatically afterwards."]
+
+assistance : Tones × State → Section (Element Message)
+  t, state ↦ rows "Assistance" [
+      switched t state "suggestions" "Suggest next message"
+          "After each turn, the composer offers what you would most likely send next. It is asked of the thread's own engine and reuses its cached conversation, so each one costs a little of that engine's usage.",
+      switched t state "you_should_know" "You should know"
+          "After a turn that changed things — edits, migrations, installs, decisions — the engine is asked whether there is something you should know but might miss, and the thread shows it as a note. Turns that only looked around are not checked, and checks that find nothing make the next one rarer.",
+      switched t state "summary_titles" "Summary titles"
+          "A thread takes the title its engine writes as it works. Off, it keeps the first line of its first message."]
+
+subagents : Tones × State → Section (Element Message)
+  t, state ↦ rows "Subagents" [setting "Concurrent subagents"
+      "parallel agents limit maximum unlimited"
+      (chosen t state "subagent_limit" (limit_name limit)
+          (map [Whole 1, Whole 5, Whole 10, Whole 25, Whole 50, Null] (value ↦
+              (limit_name value, value))))]
+      where limit = forge_value state "subagent_limit"
+
+limit_name : Json → Text
+  Whole n  ↦ decimal n
+  _        ↦ "Unlimited"
+
+cleanup : Tones × State → Section (Element Message)
+  t, state ↦ rows "Cleanup" [setting "Delete inactive threads" "retention archive days"
+      (chosen t state "thread_retention_days"
+          (retention_name (forge_value state "thread_retention_days"))
+          (map [Null, Whole 7, Whole 14, Whole 30, Whole 90, Whole 365] (value ↦
+              (retention_name value, value))))]
+
+retention_name : Json → Text
+  Whole 365  ↦ "After a year"
+  Whole n    ↦ "After " ⧺ decimal n ⧺ " days"
+  _          ↦ "Never"
+
+chosen : Tones × State × Text × Text × List (Text × Json) → Element Message
+  t, state, key, shown, choices ↦ select t state ("setting " ⧺ key) 148.0 shown
+      (map choices ((name, value) ↦ (name, value = forge_value state key, say (Setting key value))))

@@ -1,10 +1,353 @@
 gives view
 
-use client/pages/frame (sheet)
+use api/setting (setting_named)
+use client/icons (icon)
+use client/lamp (lamp)
+use client/models/menu (mark)
+use client/models/offers (Gate)
+use client/pages/settings/carve (Carve, carve, edging, overlay, rest, large, small, shell)
+use client/pages/settings/controls (say, problem)
+use client/pages/settings/general/view as general
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Weight, Face, badge, button, card, edge_bands, headed, heading, icon_button, muted, note, row,
+    row_of, stacked, typed)
+use client/pages/settings/places (Place, label, hints, tools)
+use client/pages/settings/searching (Detail, Hit, Row, Body, Section, Source, search)
+use client/pages/settings/state (SettingsState, SettingsMessage)
+use client/pages/settings/threads/view as threads
+use client/pages/settings/writes (Trouble, troubles)
+use client/parts (full, none, column, filling, growing, at, cover, behind, same, pressing)
+use client/shapes (edged, pane)
 use client/state (State, Message)
-use client/theme (Tones)
+use client/theme (Tones, raised, veiled, black)
 use client/words as words
-use element (Element, phrase)
+use colour (Colour, in_bytes)
+use element (
+    Element, Content, Halo, Lettering, Look, Mark, Paint, Slide, Tall, Touch, inherited, look, box,
+    phrase)
+use flex (Pack)
+use geometry (Rect, Radii)
+use layout (Length, Sides, Align, Frame, frame, even)
+use std/data/list (any, flat_map, numbered, take)
+use text/paragraph (Flowing)
+use text/spacing (trimmed)
+use vector/drawing (Inking)
+use vector/path (Command)
 
 view : Tones × State → Element Message
-  t, _ ↦ sheet t "settings" [phrase "Settings" words.heading]
+  t, state ↦ (pressing
+      (box
+          (frame {
+              pinned = Some cover,
+              align = Centred,
+              pack = AtMiddle,
+              padding = Sides (Pixels 20.0) (Pixels 58.0) (Pixels 20.0) (Pixels 58.0)})
+          [dialog t state])
+      Dismissed)
+      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+dialog : Tones × State → Element Message
+  t, state ↦ (pressing
+      (box
+          (frame {
+              width = full,
+              height = full,
+              most_width = Pixels 1320.0,
+              most_height = Pixels 880.0,
+              clips = True,
+              padding = Sides (Pixels 1.0) (Pixels 7.0) (Pixels 11.0) (Pixels 11.0)})
+          [
+              rail t state,
+              page t state,
+              (behind (edging t shell)) {
+                  frame = frame {
+                      pinned = Some (Sides (Pixels 1.0) (Pixels 1.0) (Pixels 1.0) (Pixels 1.0))}}])
+      (say (Unrolled None)))
+      {
+          look = (_ ↦ look {
+              fill = Some (raised t (carve t).frame 0.55),
+              radii = same shell,
+              halos = overlay t})}
+
+rail : Tones × State → Element Message
+  t, state ↦ box
+      (column {
+          width = Pixels 276.0,
+          most_width = Share 0.4,
+          height = full,
+          shrink = 0.0,
+          padding = Sides none (Pixels 6.0) (Pixels 12.0) (Pixels 6.0)})
+      [
+          box
+              (column {
+                  shrink = 0.0,
+                  margin = Sides none none none (Pixels 12.0),
+                  padding = Sides (Pixels 16.0) none none none})
+              [
+                  box
+                      (frame {
+                          margin = Sides none none none (Pixels 12.0),
+                          padding = Sides (Pixels 10.0) (Pixels 8.0) (Pixels 8.0) (Pixels 4.0)})
+                      [phrase "Settings" (sized 22.0 26.4 500)],
+                  searching t state],
+          (box (filling {clips = True}) [box
+              (column {shrink = 0.0, padding = Sides (Pixels 16.0) none (Pixels 4.0) none})
+              (map (numbered tools) ((n, (place, drawing)) ↦
+                      entry t state place (n > 0 ▷ (True ↦ 2.0; False ↦ 0.0))
+                          (icon drawing 16.0 (carve t).dim) False)
+                  ⧺ map (numbered state.book.offers) ((n, offer) ↦
+                      entry t state (OfEngine offer.engine) (n > 0 ▷ (True ↦ 2.0; False ↦ 36.0))
+                          (mark t offer.engine 16.0)
+                          (offer.gate = Some NeedsSignIn ∨ offer.gate = Some SignInFailed)))])
+              {
+                  key = Some "settings rail",
+                  slides = Some (Slide False (edge_bands (carve t).frame 0.0))}]
+
+sized : F64 × F64 × ℤ → Lettering
+  size, tall, weight ↦ inherited {size = Some size, tall = Some (Points tall), weight = Some weight}
+
+searching : Tones × State → Element Message
+  t, state ↦ (box
+      (frame {
+          height = Pixels 36.0,
+          shrink = 0.0,
+          align = Centred,
+          padding = Sides (Pixels 28.0) none (Pixels 6.0) (Pixels 1.0)})
+      [
+          behind (edging t small),
+          box (frame {pinned = Some (at 11.0 10.5)}) [icon glyphs.search 15.0 (carve t).dim],
+          typed t "settings search" state.pages.settings.query "Search settings…" False words.label
+              (query ↦ say (Hunted query)) None])
+      {
+          look = (_ ↦ look {
+              fill = Some (raised t (carve t).ground 1.0),
+              radii = same small,
+              halos = rest t})}
+
+entry : Tones × State × Place × F64 × Element Message × Bool → Element Message
+  t, state, place, above, front, needs_sign_in ↦
+      (pressing
+          (box
+              (frame {
+                  height = Pixels 36.0,
+                  shrink = 0.0,
+                  gap = Pixels 10.0,
+                  align = Centred,
+                  margin = Sides none (Pixels above) none none,
+                  padding = Sides (Pixels 10.0) none (Pixels 10.0) none})
+              ((is_here ▷ (
+                      True  ↦ [(box
+                          (frame {
+                              pinned = Some (at (-16.0) (-3.0)),
+                              width = Pixels 44.0,
+                              height = Pixels 42.0})
+                          [])
+                          {content = Canvas (_ ↦ lamp t)}];
+                      False ↦ []))
+                  ⧺ [front, box growing [phrase (label place) (sized 14.4 20.0 400)]]
+                  ⧺ (needs_sign_in ▷ (
+                      True  ↦ [(box (frame {width = Pixels 7.0, height = Pixels 7.0, shrink = 0.0})
+                          [])
+                          {
+                              look = (_ ↦
+                                  look {fill = Some (Solid (carve t).warning), radii = same 3.5})}];
+                      False ↦ []))))
+          (say (Went place)))
+          {
+              key = Some ("settings entry " ⧺ label place),
+              look =
+                  (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 9.0); False ↦ None)})}
+      where is_here = state.pages.settings.place = place
+                ∨ place = General ∧ state.pages.settings.place = ModelOptions
+
+strip = 38.0
+
+page : Tones × State → Element Message
+  t, state ↦ (box (filling {height = full}) [
+      lip t state,
+      (box
+          (column {
+              pinned = Some (Sides (Pixels 2.0) (Pixels (strip + 2.0)) (Pixels 2.0) (Pixels 2.0)),
+              clips = True})
+          [contents t state])
+          {look = (_ ↦ look {radii = Radii 0.0 14.0 14.0 14.0})},
+      box (frame {pinned = Some (Sides Auto (Pixels 4.0) none Auto)}) [icon_button t
+          "settings close" Quiet glyphs.close 34.0 30.0 True Dismissed]])
+      {
+          content = Ground (boxes, (wide, tall) ↦ boxes ▷ (
+              tab ∷ _ ↦ Traced (outline wide tall tab.width 0.0) (Filled False)
+                      (Solid (in_bytes (carve t).ground))
+                  ∷ edged t (inset ↦ outline wide tall tab.width inset);
+              []      ↦ []))}
+
+outline : F64 × F64 × F64 × F64 → List Command
+  wide, tall, tab, inset ↦ [
+      Move (inset, 4.0 + inset + cap),
+      turn cap True (inset + cap, 4.0 + inset),
+      Line (edge - cap, 4.0 + inset),
+      turn cap True (edge, 4.0 + inset + cap),
+      Line (edge, top - fillet),
+      turn fillet False (edge + fillet, top),
+      Line (far - round, top),
+      turn round True (far, top + round),
+      Line (far, low - round),
+      turn round True (far - round, low),
+      Line (inset + round, low),
+      turn round True (inset, low - round),
+      Close]
+      where cap    = 10.0 - inset,
+            fillet = 10.0 + inset,
+            round  = large - inset,
+            edge   = tab - inset,
+            top    = strip + inset,
+            far    = wide - inset,
+            low    = tall - inset
+
+turn : F64 × Bool × (F64 × F64) → Command
+  radius, sweep, to ↦ Arc (radius, radius) 0.0 False sweep to
+
+lip : Tones × State → Element Message
+  t, state ↦ box
+      (frame {
+          height = Pixels 35.0,
+          margin = Sides none (Pixels 4.0) none none,
+          own_align = Some Leading,
+          shrink = 0.0,
+          gap = Pixels 8.0,
+          align = Centred,
+          padding = Sides (Pixels 14.0) none (Pixels 16.0) (Pixels 1.0)})
+      [
+          box (frame {gap = Pixels 7.0, align = Centred}) [
+              badge t state.owner.name 18.0 9.0 (sized 10.0 15.0 600) [Halo (0.0, 0.0) 0.0 1.0
+                  (veiled t.text 0.12) False],
+              phrase state.owner.name (muted t (sized 14.0 21.0 400))],
+          phrase "/" (words.within (sized 14.0 21.0 400) t.faint),
+          phrase (is_sought state ▷ (True ↦ "Search"; False ↦ label state.pages.settings.place))
+              (sized 14.0 21.0 400)]
+
+is_sought : State → Bool
+  state ↦ trimmed state.pages.settings.query ≠ ""
+
+contents : Tones × State → Element Message
+  t, state ↦ (box (filling {align = Centred, clips = True}) [box
+      (column {
+          width = full,
+          most_width = Pixels 948.0,
+          shrink = 0.0,
+          padding = Sides (Pixels 34.0) (Pixels 26.0) (Pixels 34.0) (Pixels 38.0)})
+      (spread
+          (refusals t state
+              ⧺ (is_sought state ▷ (
+                  True  ↦ results t state;
+                  False ↦ map (sections_of t state state.pages.settings.place) (one ↦
+                      section_view t one)))))])
+      {
+          key = Some
+              ("settings page "
+                  ⧺ (is_sought state ▷ (
+                      True  ↦ "search " ⧺ state.pages.settings.query;
+                      False ↦ label state.pages.settings.place))),
+          slides = Some (Slide False (edge_bands (carve t).ground 2.0))}
+
+spread : List (Element Message) → List (Element Message)
+  all ↦ map (numbered all) ((n, one) ↦ n = 0 ▷ (
+      True  ↦ one;
+      False ↦ one {frame = one.frame {margin = Sides none (Pixels 28.0) none none}}))
+
+sections_of : Tones × State × Place → List (Section (Element Message))
+  t, state, General  ↦ general.sections t state
+  t, state, Threads  ↦ threads.sections t state
+  _, _, _            ↦ []
+
+section_view : Tones × Section (Element Message) → Element Message
+  t, one ↦ one.title ▷ (
+      Some title ↦
+          headed (phrase title heading) one.action (section_body t one (body_of t one False));
+      None       ↦
+          box (column {width = full, shrink = 0.0}) [section_body t one (body_of t one False)])
+
+body_of : Tones × Section (Element Message) × Bool → List (Element Message)
+  t, one, is_described ↦ one.body ▷ (
+      Whole body ↦ [body];
+      Rows all   ↦ flat_map all (one_row ↦ row_view t one_row is_described))
+
+section_body : Tones × Section (Element Message) × List (Element Message) → Element Message
+  t, one, parts ↦ (one.body, parts, one.footer) ▷ (
+      (Whole _, whole ∷ _, None)        ↦ whole;
+      (Whole _, whole ∷ _, Some footer) ↦ stacked 10.0 [whole, footer];
+      (_, _, Some footer)               ↦ stacked 10.0 [card t parts, footer];
+      _                                 ↦ card t parts)
+
+row_view : Tones × Row (Element Message) × Bool → List (Element Message)
+  _, Beside one, _        ↦ [one]
+  _, Custom _ _ parts, _  ↦ parts
+  t, Found name _ about detail control, is_described  ↦
+      [row t name (is_described ∨ detail = Always ▷ (True ↦ about; False ↦ "")) control]
+
+refusals : Tones × State → List (Element Message)
+  t, state ↦ map (troubles state.pages.settings.writes) ((key, Trouble value why) ↦
+      problem t state ("Couldn't save “" ⧺ setting_label key ⧺ "”.") (Some why) [
+          button t ("retry " ⧺ key) Secondary (Words "Try again") True (say (Setting key value)),
+          button t ("dismiss " ⧺ key) Quiet (Words "Dismiss") True (say (Waved key))])
+
+setting_label : Text → Text
+  key ↦ setting_named key ▷ (Some setting ↦ setting.label; None ↦ key)
+
+sources : Tones × State → List (Source Place (Element Message))
+  t, state ↦ map
+      (map tools ((place, _) ↦ place) ⧺ map state.book.offers (offer ↦ OfEngine offer.engine))
+      (place ↦ Source place (label place) (hints place) (sections_of t state place))
+
+most_rows = 5
+
+results : Tones × State → List (Element Message)
+  t, state ↦ search state.pages.settings.query (sources t state) ▷ (
+      []    ↦
+          [card t [note t ("No settings matching “" ⧺ trimmed state.pages.settings.query ⧺ "”.")]];
+      found ↦ map found (hit ↦ hit_view t state hit (#found = 1)))
+
+hit_view : Tones × State × Hit Place (Element Message) × Bool → Element Message
+  t, state, hit, is_alone ↦
+      headed (hit_heading t hit) hit.section.action (section_body t hit.section (is_short ▷ (
+          True  ↦ body_of t hit.section hit.is_described;
+          False ↦ body_of t (hit.section {body = first_rows hit.section.body}) hit.is_described
+              ⧺ [row_of
+                  (button t ("show all " ⧺ hit.label ⧺ " " ⧺ title_of hit) Quiet
+                      (Words ("Show all " ⧺ decimal (row_count hit.section.body))) True
+                      (say (Widened hit.page hit.section.title)))
+                  None False])))
+      where is_short = is_alone
+                ∨ row_count hit.section.body ≤ most_rows + 1
+                ∨ any state.pages.settings.widened (one ↦ one = (hit.page, hit.section.title))
+
+title_of : Hit Place (Element Message) → Text
+  hit ↦ hit.section.title ▷ (Some title ↦ title; None ↦ "")
+
+first_rows : Body (Element Message) → Body (Element Message)
+  Rows all  ↦ Rows (take all most_rows)
+  other     ↦ other
+
+row_count : Body (Element Message) → ℤ
+  Rows all  ↦ #all
+  _         ↦ 0
+
+hit_heading : Tones × Hit Place (Element Message) → Element Message
+  t, hit ↦ box (frame {gap = Pixels 8.0, align = Centred})
+      ((pressing
+              (box
+                  (frame {
+                      height = Pixels 24.0,
+                      align = Centred,
+                      margin = Sides (Pixels (-6.0)) none (Pixels (-6.0)) none,
+                      padding = Sides (Pixels 6.0) none (Pixels 6.0) none})
+                  [phrase hit.label (is_named ▷ (True ↦ muted t heading; False ↦ heading))])
+              (say (Went hit.page)))
+              {
+                  key = Some ("open " ⧺ hit.label ⧺ " " ⧺ title_of hit),
+                  look = (touch ↦
+                      look {face = touch.hovered ▷ (True ↦ Some (pane t small); False ↦ None)})}
+          ∷ (is_named ▷ (
+              True  ↦ [phrase "›" (muted t heading), phrase (title_of hit) heading];
+              False ↦ [])))
+      where is_named = title_of hit ≠ "" ∧ title_of hit ≠ hit.label
