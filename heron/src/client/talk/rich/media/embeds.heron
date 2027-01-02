@@ -21,7 +21,8 @@ together : Tones × State × Text × Text × List Embed → Element Message
   t, state, item, key, group ↦ any group (one ↦ one.medium = Sound) ▷ (
       True  ↦ audio_view t state item key (map group linked);
       False ↦ gallery_view t state key
-          (map group (one ↦ picture_source (thread_id state) item (source_of one.source))))
+          (map group (one ↦
+              (picture_source (thread_id state) item (source_of one.source), one.source))))
 
 grouped : List Embed → List (List Embed)
   embeds ↦ flat_map (alike embeds) (group ↦ runs_of group most_together)

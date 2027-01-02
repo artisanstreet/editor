@@ -1,4 +1,4 @@
-gives compare_view, slider, pair_shape
+gives Staging ⊎, compare_view, slider, pair_shape
 
 use client/album (Exhibit, Shot, shot_at)
 use client/parts (at, column, full, none, same)
@@ -10,9 +10,12 @@ use client/talk/rich/media/source (picture_source)
 use client/talk/rich/notes (sized, within)
 use client/theme (Tones, black, veiled, white)
 use element (Act, Element, Paint, Pointer, box, look)
+use geometry (Rect)
 use layout (Align, Frame, Length, Sides, frame)
 use photo (Photo)
 use std/number/float (magnitude, maximum, minimum)
+
+Staging = Staging {frame : F64 × F64, image : Rect, is_loose : Bool, opens : Bool}
 
 reach = 20.0
 
@@ -22,8 +25,8 @@ widest_frame = 672.0
 
 compare_view : Tones × State × Text × Text × Comparison → Element Message
   t, state, item, key, pair ↦ (box (column {width = full, align = Centred}) [slider t state.handling
-      key (before, shot_at state.album before) (after, shot_at state.album after) width
-      (width / shape) True])
+      key (before, shot_at state.album before) (after, shot_at state.album after)
+      (Staging (width, width / shape) (Rect 0.0 0.0 width (width / shape)) False True)])
       {measured = sized state.handling key}
       where before          = picture_source (thread_id state) item pair.before.source,
             after           = picture_source (thread_id state) item pair.after.source,
@@ -35,9 +38,9 @@ compare_view : Tones × State × Text × Text × Comparison → Element Message
 
 measures : Maybe Shot → Maybe (F64 × F64)
   shot ↦ (shape_of shot, shot) ▷ (
-      (Some shape, Some (Got photo _)) ↦
-          Some (maximum 0.05 (minimum 20.0 shape), float photo.width);
-      _                                ↦ None)
+      (Some shape, Some (Got portrait)) ↦
+          Some (maximum 0.05 (minimum 20.0 shape), portrait.size ▷ ((wide, _) ↦ wide));
+      _                                 ↦ None)
 
 wider : Maybe (F64 × F64) × Maybe (F64 × F64) → Maybe (F64 × F64)
   Some (a, wide), Some (b, other)  ↦ a > b ▷ (True ↦ Some (a, wide); False ↦ Some (b, other))
@@ -55,36 +58,58 @@ framing : Comparison × Maybe (F64 × F64) → (F64 × F64)
       shape,
       maximum 48.0 (pair.width ▷ (Some wide ↦ minimum wide (480.0 * shape); None ↦ 480.0 * shape))))
 
-slider : Tones × Handling × Text × (Text × Maybe Shot) × (Text × Maybe Shot) × F64 × F64 × Bool
+slider : Tones × Handling × Text × (Text × Maybe Shot) × (Text × Maybe Shot) × Staging
     → Element Message
-  t, handling, key, (before, old), (after, new), width, height, opens ↦
-      (box (frame {width = Pixels width, height = Pixels height, shrink = 0.0, clips = True}) [
-          pane split (width - split) width height (shot_face t after new width height),
-          pane 0.0 split width height (shot_face t before old width height),
-          box (frame {height = full, pinned = Some (Sides (Pixels (split - 1.0)) none Auto none)}) [
-              hairline (veiled black 0.35),
-              hairline (veiled white (pointed_in handling key ≠ None ▷ (
-                  True  ↦ 0.40;
-                  False ↦ 0.24)))],
-          media_edge t])
+  t, handling, key, (before, old), (after, new), staging ↦
+      (box (frame {width = Pixels width, height = Pixels height, shrink = 0.0, clips = True})
+          ([
+                  pane split (width - split) height image
+                      (shot_face t after new image.width image.height),
+                  pane 0.0 split height image (shot_face t before old image.width image.height),
+                  box
+                      (frame {
+                          height = full,
+                          pinned = Some (Sides (Pixels (split - 1.0)) none Auto none)})
+                      [
+                          hairline (veiled black 0.35),
+                          hairline (veiled white (pointed_in handling key ≠ None ▷ (
+                              True  ↦ 0.40;
+                              False ↦ 0.24)))],
+                  media_edge t] ⧺ (staging.is_loose ▷ (True ↦ [strip]; False ↦ []))))
           {
-              pressed = Some Stayed,
-              tracks = Some (pointer ↦
-                  followed key share (pull_in handling key) pointer
-                      (opens ∧ is_got old ∧ is_got new ▷ (
-                          True  ↦ Enlarged (Some (Beside key before after));
-                          False ↦ Stayed)))}
-      where share    = level_in handling key ▷ (Some found ↦ found; None ↦ 0.5),
-            split    = width * share,
-            hairline = (ink ↦ (box (frame {width = Pixels 1.0, height = full, shrink = 0.0}) []) {
-                look = (_ ↦ look {fill = Some (Solid ink)})})
+              pressed = staging.is_loose ▷ (True ↦ None; False ↦ Some Stayed),
+              tracks = staging.is_loose ▷ (True ↦ None; False ↦ Some (pointer ↦ steered pointer))}
+      where (width, height) = staging.frame,
+            image           = staging.image,
+            share           = level_in handling key ▷ (Some found ↦ found; None ↦ 0.5),
+            split           = width * share,
+            steered         = (pointer ↦
+                followed key share (pull_in handling key) pointer
+                    (staging.opens ∧ is_got old ∧ is_got new ▷ (
+                        True  ↦ Enlarged (Some (Beside key before after));
+                        False ↦ Stayed))),
+            strip           = (box
+                (frame {
+                    width = Pixels (2.0 * reach),
+                    height = full,
+                    pinned = Some (at (split - reach) 0.0)})
+                [])
+                {
+                    pressed = Some Stayed,
+                    tracks = Some (pointer ↦ steered (shifted pointer (split - reach) width))},
+            hairline        = (ink ↦
+                (box (frame {width = Pixels 1.0, height = full, shrink = 0.0}) []) {
+                    look = (_ ↦ look {fill = Some (Solid ink)})})
+
+shifted : Pointer × F64 × F64 → Pointer
+  Pointer (x, y) (_, tall) act aside, by, width ↦ Pointer (x + by, y) (width, tall) act aside
 
 is_got : Maybe Shot → Bool
-  Some (Got _ _)  ↦ True
-  _               ↦ False
+  Some (Got _)  ↦ True
+  _             ↦ False
 
-pane : F64 × F64 × F64 × F64 × Element Message → Element Message
-  left, span, width, height, inside ↦ box
+pane : F64 × F64 × F64 × Rect × Element Message → Element Message
+  left, span, height, image, inside ↦ box
       (frame {
           width = Pixels (maximum 0.0 span),
           height = Pixels height,
@@ -92,10 +117,10 @@ pane : F64 × F64 × F64 × F64 × Element Message → Element Message
           pinned = Some (at left 0.0)})
       [box
           (frame {
-              width = Pixels width,
-              height = Pixels height,
+              width = Pixels image.width,
+              height = Pixels image.height,
               shrink = 0.0,
-              pinned = Some (at (0.0 - left) 0.0)})
+              pinned = Some (at (image.x - left) image.y)})
           [inside]]
 
 followed : Text × F64 × Maybe (F64 × F64) × Pointer × Message → Message

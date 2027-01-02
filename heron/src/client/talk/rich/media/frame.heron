@@ -1,6 +1,7 @@
-gives shot_face, media_edge, shape_of
+gives shot_face, portrait_face, media_edge, shape_of
 
-use client/album (Shot)
+use client/album (Portrait, Shot, face_at, is_moving)
+use client/album as album
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
@@ -9,30 +10,36 @@ use client/shapes (rounded)
 use client/state (Message)
 use client/theme (Tones)
 use client/words as words
-use element (Element, Mark, Paint, box, phrase)
+use element (Element, Mark, Paint, box, forever, look, phrase)
 use flex (Pack)
 use geometry (Rect)
 use layout (Align, Frame, Length, even, spaced)
-use photo (Fit, Photo)
+use photo (Fit)
 use std/number/float (minimum)
 use text/paragraph (Flowing)
 use vector/drawing (Inking)
 use vector/stroke (Cap, Join, Pen)
 
 shape_of : Maybe Shot → Maybe F64
-  Some (Got photo _)  ↦ Some (float photo.width / float photo.height)
-  _                   ↦ None
+  Some (Got portrait)  ↦ Some (album.shape_of portrait)
+  _                    ↦ None
 
 shot_face : Tones × Text × Maybe Shot × F64 × F64 → Element Message
   t, key, shot, width, height ↦ shot ▷ (
-      Some (Got photo _) ↦
-          behind (wide, tall ↦ [Shown photo (Rect 0.0 0.0 wide tall) Contained (corner wide tall)]);
-      Some (Missed why)  ↦ panel t width height [
+      Some (Got portrait) ↦ portrait_face portrait corner;
+      Some (Missed why)   ↦ panel t width height [
           icon icons.file_off 20.0 t.muted,
           phrase why ((words.within words.label t.text) {flowing = Some Trimmed}),
           button t Neutral "Try again" True (Redeveloped key)];
-      _                  ↦
+      _                   ↦
           panel t width height [phrase "Loading image…" (words.within words.label t.muted)])
+
+portrait_face : ∀ M. Portrait × (F64 × F64 → F64) → Element M
+  portrait, round ↦ (behind (_, _ ↦ [])) {
+      lives = is_moving portrait ▷ (True ↦ forever; False ↦ 0.0),
+      look = (touch ↦ look {
+          face = Some (wide, tall ↦ [Shown (face_at portrait touch.age) (Rect 0.0 0.0 wide tall)
+              Contained (round wide tall)])})}
 
 corner : F64 × F64 → F64
   width, height ↦ minimum 8.0 (minimum width height * 0.5)

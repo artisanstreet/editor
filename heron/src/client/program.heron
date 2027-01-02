@@ -3,8 +3,10 @@ gives Connecting, editor, connected
 use client/drafts/kept (KeepErrand)
 use client/drafts/shelf (Shelving, tended_shelf)
 use client/forge/book (News)
+use client/viewing/state as viewing
 use client/forge/courier (Errand, Couriering, couriered, pause)
 use client/forge/link (Link)
+use std/number/float (maximum, minimum)
 use std/number/integer (smaller)
 use client/forge/places (Noting, turned_to_host, host_dropped)
 use client/pages/settings/account/errands as accounts
@@ -29,7 +31,9 @@ use std/format/json (Json)
 use client/pages/pages as pages
 use client/pages/pages (Page, PageErrand, PageMessage)
 use client/state (State, Place, Menu, Message, first, step, markers_here)
+use client/album (Exhibit)
 use client/talk/outline (Steer, steered)
+use client/talk/rich/handling (BlockMessage, Handling, level_in)
 use client/enclosures (Origin)
 use client/entry/state as entry
 use client/notices/reach as reaches
@@ -103,10 +107,31 @@ unclaimed : State × Stroke → Maybe Message
 plainly_struck : State × Stroke → Maybe Message
   _, Stroke "b" command control True False  ↦ Some PanelTurned   when command ∨ control
   state, stroke  ↦ Some Dismissed   when stroke.key = "escape" ∧ is_covered state
+  state, Stroke key False False False shift  ↦ viewed_with state key shift
+      when state.enlarged ≠ None
   state, stroke  ↦ Some (Folding (Seeking False))
       when stroke.key = "escape" ∧ folds.is_seeking state.sidebar
   state, stroke  ↦ skimmed state.menu state stroke               when is_skimming state.menu
   state, stroke  ↦ state.place ▷ (Visiting page ↦ struck_on state page stroke; _ ↦ None)
+
+viewed_with : State × Text × Bool → Maybe Message
+  state, key, shift ↦ state.enlarged ▷ (
+      Some (Beside place _ _) ↦ levelled
+              (level_in state.handling place ▷ (Some at ↦ at; None ↦ 0.5)) key
+              (shift ▷ (True ↦ 0.01; False ↦ 0.05))
+          ▷ (Some level ↦ Some (Handled (Levelled place level)); None ↦ None);
+      _                       ↦ key ▷ (
+          "left"  ↦ Some (Viewing (viewing.Turned False));
+          "right" ↦ Some (Viewing (viewing.Turned True));
+          _       ↦ None))
+
+levelled : F64 × Text × F64 → Maybe F64
+  at, key, step ↦ key ▷ (
+      "left"  ↦ Some (maximum 0.0 (at - step));
+      "right" ↦ Some (minimum 1.0 (at + step));
+      "home"  ↦ Some 0.0;
+      "end"   ↦ Some 1.0;
+      _       ↦ None)
 
 shortcut : State × Stroke → Maybe Message
   state, Stroke key command control False shift  ↦ zoom_stepped (zoom_in state.preferences) key ▷ (

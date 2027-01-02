@@ -146,9 +146,11 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     ! live {state}
   desk, ("zoom", at), live ⇒
     ⇒ touched desk [session.Zooming (session.Wheeled (spot at) (0.0, 100.0))] live
-  desk, ("turn", at), live     ⇒
+  desk, ("turn", at), live  ⇒
       ⇒ touched desk [session.PointerMoved (spot at) False, session.PointerTurned (spot at)] live
-  desk, ("beat", _), live      ⇒ ⇒ touched desk [session.Beaten 0.0, session.Beaten 1.0e6] live
+  desk, ("beat", _), live   ⇒ ⇒ touched desk [session.Beaten 0.0, session.Beaten 1.0e6] live
+  desk, ("aged", by), live  ⇒
+    ⇒ touched desk [session.Beaten (0.0 - amount by), session.Beaten 1.0e6] live
   desk, ("write", text), live  ⇒ ⇒ touched desk [session.Edited (Typed text)] live
   desk, ("enter", _), live     ⇒ ⇒ touched desk [session.Returned False] live
   desk, ("hits", place), live  ⇒
@@ -207,7 +209,8 @@ each_file : Post × Text × List Errand × State → Task State ✗ Text needs R
   _, _, [], state                          ⇒ ! state
   desk, folder, Develop key ∷ rest, state  ⇒
     content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
-    state   ← stepped desk state (Heard (Developed key (shot_in key content)))
+    shot    ← shot_in key content
+    state   ← stepped desk state (Heard (Developed key shot))
     ⇒ each_file desk folder rest state
   desk, folder, Gather key ∷ rest, state ⇒
     content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))

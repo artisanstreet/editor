@@ -11,6 +11,8 @@ use client/album (Album, Exhibit, Shot, no_album, awaiting, developed, exhibited
 use client/forge/pictures (picture_key, thumb_edge)
 use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
 use client/talk/shots (Asset, assets_of, shots_in, sounds_in, sculpts_in, sketches_in)
+use client/viewing/state as viewing
+use client/viewing/state (type Looking)
 use client/sketches/state as sketching
 use client/sketches/state (type Sketches, type SketchMessage, none_drawn)
 use client/solids/state (type Solids, type SolidMessage, none_built, building, steered)
@@ -135,6 +137,7 @@ State      = State {
     lost : Maybe (Text × Text),
     album : Album,
     enlarged : Maybe Exhibit,
+    looking : Looking,
     enclosures : Map Text (List Enclosure),
     tickets : ℤ,
     zone : Zone,
@@ -247,6 +250,7 @@ Message    = Heard News
            ⊎ Ruled Text Decision
            ⊎ Followed Target
            ⊎ Enlarged (Maybe Exhibit)
+           ⊎ Viewing viewing.Deed
            ⊎ Redeveloped Text
            ⊎ Regathered Text
            ⊎ Zoned Zone
@@ -277,9 +281,9 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
-    None None None no_album None empty 0 utc untouched silent none_built none_drawn [] no_lineup
-    None no_tools None no_mention None False (folds.unfolded 1518.0) [] False None None None 0.0
-    (0.0, 0.0) Outlined Away None None entering.first reaches.here False
+    None None None no_album None viewing.unmoved empty 0 utc untouched silent none_built none_drawn
+    [] no_lineup None no_tools None no_mention None False (folds.unfolded 1518.0) [] False None None
+    None 0.0 (0.0, 0.0) Outlined Away None None entering.first reaches.here False
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -926,9 +930,12 @@ taken : State × Message → State × List Errand
       None     ↦ (state, []))
   state, TurnedTo item                  ↦ (state {asked = Some item}, [])
   state, Ruled item decision            ↦ sending state item (Decided decision)
-  state, Enlarged exhibit               ↦ develop (state {enlarged = exhibit}) (exhibit ▷ (
-      Some one ↦ exhibited one;
-      None     ↦ []))
+  state, Enlarged exhibit               ↦ enlarging state exhibit viewing.unmoved
+  state, Viewing deed                   ↦ state.enlarged ▷ (
+      None         ↦ (state, []);
+      Some exhibit ↦ viewing.looked exhibit state.looking deed ▷ (
+          Some (next, looking) ↦ enlarging state (Some next) looking;
+          None                 ↦ enlarging state None viewing.unmoved))
   state, Regathered key                 ↦ gathering
           (state.listening {recordings = maps.drop state.listening.recordings key}) [key]
       ▷ ((listening, _) ↦ (state {listening}, [Gather key]))
@@ -940,6 +947,11 @@ taken : State × Message → State × List Errand
       entered_at state (entering.step state.entry state.pages.settings.account state.book message)
   state, Copied key text                ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
+
+enlarging : State × Maybe Exhibit × Looking → State × List Errand
+  state, exhibit, looking ↦ develop (state {enlarged = exhibit, looking}) (exhibit ▷ (
+      Some one ↦ exhibited one;
+      None     ↦ []))
 
 switch_here : State × Config → Maybe Switch
   state, config ↦ state.place ▷ (

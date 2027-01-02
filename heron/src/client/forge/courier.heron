@@ -31,7 +31,7 @@ use client/listening/state (type SoundErrand)
 use client/talk/outline (markers_from)
 use client/talk/passages (Passage, Joining, piece_from, joined)
 use content (Ref)
-use client/forge/pictures (shot_of, badge_from, hash_in)
+use client/forge/pictures (Developing, shot_of, badge_from, hash_in)
 use client/enclosures (Enclosure)
 use client/forge/parcels (Enclosing, load_of)
 use client/forge/files (Seeking, located)
@@ -107,7 +107,8 @@ Errand = Load
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Gathering, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
+ports Couriering =
+    Linking, Gathering, Developing, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
 
 Post M = Post {
     folder : Text,
@@ -499,7 +500,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     ! None
   _, _ ⇒ ! None
 
-shot_at : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding
+shot_at : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding, Developing
   desk, key ⇒
     first ← shot_of desk.link key
     again = (first, hash_in key) ▷ (
@@ -507,7 +508,7 @@ shot_at : ∀ M. Post M × Text → Task Shot needs Linking, Hoarding
         _                       ↦ answer first)
     ⇒ again
 
-shot_again : ∀ M. Post M × Text × Text × Text → Task Shot needs Linking, Hoarding
+shot_again : ∀ M. Post M × Text × Text × Text → Task Shot needs Linking, Hoarding, Developing
   desk, key, hash, why ⇒
     count ← supplied desk.link desk.folder [hash] 0
     ⇒ (count = 0 ▷ (True ↦ answer (Missed why); False ↦ shot_of desk.link key))

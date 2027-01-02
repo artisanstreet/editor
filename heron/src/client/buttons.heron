@@ -1,10 +1,10 @@
-gives Weight ⊎, button, compact, faint, orb, pictured, small, bare, subtle, round_button
+gives Weight ⊎, button, compact, faint, orb, pictured, small, bare, subtle, round_button, hovering
 
 use client/icons (icon)
 use client/parts (behind, same, pressing)
 use client/shapes (polar_face, ridge, pane, pane_within)
 use client/state (Message)
-use client/theme (Tones, pressed_shade, lifted_shade, white)
+use client/theme (Mode, Tones, pressed_shade, lifted_shade, white)
 use client/words as words
 use colour (Colour)
 use element (Element, Mark, Paint, Look, look, box, phrase)
@@ -91,6 +91,25 @@ round_button : Tones × Drawing × Message → Element Message
               fill = Some (Solid t.card),
               radii = same 16.0,
               face = touch.hovered ▷ (True ↦ Some (pane t 16.0); False ↦ None)})}
+
+hovering : Tones × Drawing × F64 × F64 × Message → Element Message
+  t, drawing, inside, radius, message ↦ (pressing
+      (box
+          (frame {
+              width = Pixels 36.0,
+              height = Pixels 36.0,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [
+              icon drawing inside t.text,
+              behind (wide, tall ↦ [Drafted (ridge t wide tall radius) (Rect 0.0 0.0 wide tall)])])
+      message)
+      {
+          look = (touch ↦ look {
+              fill = Some (Solid (t.mode ▷ (Dark ↦ t.background; Light ↦ white))),
+              radii = same radius,
+              face = touch.hovered ▷ (True ↦ Some (pane t radius); False ↦ None)})}
 
 small : Tones × Drawing × Message → Element Message
   t, drawing, message ↦ square t drawing 24.0 12.0 t.muted message

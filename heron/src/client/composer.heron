@@ -1,7 +1,7 @@
 gives composer, fade
 
 use client/asking (Ask, Delivery)
-use client/album (Album, Exhibit, Shot, shot_at)
+use client/album (Album, still_of, alone, Exhibit, Shot, shot_at)
 use client/buttons (Weight, button, subtle, small, round_button)
 use client/enclosures (Enclosure, Load)
 use client/forge/pictures (picture_key, thumb_edge, wide_edge)
@@ -216,10 +216,10 @@ inside : Tones × Album × Enclosure → List (Element Message)
           [pressing (phrase "Failed" (words.within words.caption t.danger)) (SentAgain one.id)];
       (Uploaded hash, _)      ↦ [pressing
           (behind (width, height ↦ shot_at album (picture_key hash thumb_edge) ▷ (
-              Some (Got photo _) ↦
-                  [Shown photo (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4];
-              _                  ↦ [])))
-          (Enlarged (Some (Alone (picture_key hash wide_edge))))];
+              Some (Got portrait) ↦ [Shown (still_of portrait)
+                  (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4];
+              _                   ↦ [])))
+          (Enlarged (Some (alone (picture_key hash wide_edge))))];
       (_, True)               ↦ [glimmering 1.0];
       (Elsewhere _ _ True, _) ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
       (Linked _ True, False)  ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
