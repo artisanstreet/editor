@@ -1,0 +1,101 @@
+gives Cell ⊎, treemap, squared, header
+
+use client/talk/rich/hierarchy/model (Node, own_size)
+use geometry (Rect)
+use std/data/list (flat_map, sorted_by)
+use std/number/float (maximum, minimum)
+
+Cell = Cell {node : Node, above : List Node, place : Rect, is_group : Bool}
+Row  = Row {areas : List F64, sum : F64, least : F64, most : F64}
+
+label_aspect = 1.55
+
+inset = 5.0
+
+header = 32.0
+
+least_side = 68.0
+
+treemap : Node × ℤ × F64 × F64 → List Cell
+  focus, levels, width, height ↦ focus.children ▷ (
+      [] ↦ [Cell focus [] (Rect 0.0 0.0 width height) False];
+      _  ↦ placed focus [] (Rect 0.0 0.0 width height) levels)
+
+placed : Node × List Node × Rect × ℤ → List Cell
+  trust finishes
+  node, above, place, levels  ↦ area > 0.0 ▷ (
+      False ↦ [];
+      True  ↦ flat_map (squared parts place) ((part, rect) ↦ part ▷ (
+          None       ↦ [Cell node above rect False];
+          Some child ↦ is_group child rect levels ▷ (
+              False ↦ [Cell child (node ∷ above) rect False];
+              True  ↦ Cell child (node ∷ above) rect True
+                  ∷ placed child (node ∷ above) (within rect) (levels - 1)))))
+      where area     = maximum place.width 0.0 * maximum place.height 0.0,
+            own      = own_size node / node.size * area,
+            children = map node.children (child ↦ (Some child, child.size / node.size * area)),
+            parts    = own > area * 1.0e-9 ▷ (
+                True  ↦ sorted_by (children ⧺ [(None, own)]) ((_, a), (_, b) ↦ a ≥ b);
+                False ↦ children)
+
+is_group : Node × Rect × ℤ → Bool
+  node, place, levels ↦
+      levels > 1 ∧ #node.children > 0 ∧ place.width ≥ least_side ∧ place.height ≥ least_side
+
+within : Rect → Rect
+  place ↦ Rect (place.x + inset) (place.y + header) (maximum 0.0 (place.width - 2.0 * inset))
+      (maximum 0.0 (place.height - header - inset))
+
+squared : ∀ A. List (A × F64) × Rect → List (A × Rect)
+  trust finishes
+  [], _         ↦ []
+  parts, place  ↦ short > 0.0 ▷ (
+      False ↦ [];
+      True  ↦ row_of parts (short * short) ▷ ((row, sum, rest) ↦ is_wide ▷ (
+          True  ↦ minimum (sum / place.height) place.width ▷ (width ↦
+              stacked row sum place.y (at, share ↦ Rect place.x at width (share * place.height))
+                      place.height
+                  ⧺ squared rest
+                      (Rect (place.x + width) place.y (place.width - width) place.height));
+          False ↦ minimum (sum / place.width) place.height ▷ (height ↦
+              stacked row sum place.x (at, share ↦ Rect at place.y (share * place.width) height)
+                      place.width
+                  ⧺ squared rest
+                      (Rect place.x (place.y + height) place.width (place.height - height))))))
+      where is_wide = place.width ≥ place.height * label_aspect,
+            short   = is_wide ▷ (
+                True  ↦ place.height * root label_aspect;
+                False ↦ place.width / root label_aspect)
+
+stacked : ∀ A. List (A × F64) × F64 × F64 × (F64 × F64 → Rect) × F64 → List (A × Rect)
+  [], _, _, _, _                            ↦ []
+  (part, area) ∷ rest, sum, at, rect, side  ↦
+      (part, rect at (area / sum)) ∷ stacked rest sum (at + area / sum * side) rect side
+
+row_of : ∀ A. List (A × F64) × F64 → (List (A × F64) × F64 × List (A × F64))
+  [], _                      ↦ ([], 0.0, [])
+  (part, area) ∷ rest, side  ↦ grown rest [(part, area)] area area area side
+
+grown : ∀ A. List (A × F64) × List (A × F64) × F64 × F64 × F64 × F64
+    → (List (A × F64) × F64 × List (A × F64))
+  (part, area) ∷ rest, row, sum, least, most, side  ↦
+      grown rest ((part, area) ∷ row) (sum + area) (minimum least area) (maximum most area) side
+      when worst (sum + area) (minimum least area) (maximum most area) side
+          ≤ worst sum least most side
+  rest, row, sum, _, _, _                           ↦ (reverse row, sum, rest)
+
+worst : F64 × F64 × F64 × F64 → F64
+  sum, least, most, side ↦ maximum (side * most / (sum * sum)) (sum * sum / (side * least))
+
+sides : List F64 × (F64 × F64) → List (ℤ × ℤ × ℤ × ℤ)
+  areas, (width, height) ↦ map (squared (map areas (area ↦ ((), area))) (Rect 0.0 0.0 width height))
+      ((_, rect) ↦ (nearest rect.x, nearest rect.y, nearest rect.width, nearest rect.height))
+
+nearest : F64 → ℤ
+  size ↦ whole_part (floor (size + 0.5)) ▷ (Some n ↦ n; None ↦ 0)
+
+test sides from "fills the plot, keeping tiles wide enough for a label"
+  ([], (100.0, 50.0))                         ↦ []
+  ([5000.0], (100.0, 50.0))                   ↦ [(0, 0, 100, 50)]
+  ([2500.0, 2500.0], (100.0, 50.0))           ↦ [(0, 0, 50, 50), (50, 0, 50, 50)]
+  ([6000.0, 2000.0, 2000.0], (100.0, 100.0))  ↦ [(0, 0, 100, 60), (0, 60, 50, 40), (50, 60, 50, 40)]

@@ -1,0 +1,57 @@
+gives Hierarchy ⊎, Node ⊎, hierarchy_in, path_to, own_size
+
+use client/talk/rich/fields (Wrong, list_in, number_in, or_else, perhaps, text_in, whole_in)
+use std/data/list (sorted_by)
+use std/format/json (Json)
+use std/number/float (is_finite, maximum)
+use std/number/integer (smaller)
+use std/text/text (trim)
+
+Node      = Node {at : ℤ, name : Text, size : F64, sibling : ℤ, children : List Node}
+Hierarchy = Hierarchy {root : Node, unit : Maybe Text, levels : ℤ}
+
+most_levels = 12
+
+hierarchy_in : Json → Hierarchy ✗ Wrong
+  spec ↦ node_in spec ▷ (root ↦ is_finite root.size ∧ root.size > 0.0 ▷ (
+      False ✗ Wrong "needs a finite positive total `value` on the root or its children";
+      True  ↦ Hierarchy {
+          root = counted root 0 ▷ ((node, _) ↦ node.name ▷ ("" ↦ node {name = "All"}; _ ↦ node)),
+          unit = perhaps spec "unit" text_in,
+          levels = perhaps spec "depth" whole_in ▷ (
+              Some n ↦ n > 0 ▷ (True ↦ smaller n most_levels; False ↦ 2);
+              None   ↦ 2)}))
+
+node_in : Json → Node ✗ Wrong
+  trust finishes
+  spec  ↦ (
+          or_else spec "name" text_in "",
+          perhaps spec "value" number_in,
+          or_else spec "children" (list_in node_in) [])
+      ▷ ((name, value, children) ↦
+          sized (trim name)
+              (value ▷ (
+                  Some size ↦ is_finite size ▷ (True ↦ maximum size 0.0; False ↦ 0.0);
+                  None      ↦ 0.0))
+              (keep children (child ↦ child.size > 0.0)))
+
+sized : Text × F64 × List Node → Node
+  name, own, children ↦ Node 0 name
+      (maximum own (fold children 0.0 (so_far, child ↦ so_far + child.size))) 0
+      (sorted_by children (a, b ↦ a.size ≥ b.size))
+
+counted : Node × ℤ → (Node × ℤ)
+  trust finishes
+  node, from  ↦ fold node.children ([], from + 1) ((done, next), child ↦
+          counted child next ▷ ((child, next) ↦ ((child {sibling = #done}) ∷ done, next)))
+      ▷ ((done, next) ↦ (node {at = from, children = reverse done}, next))
+
+path_to : Node × ℤ → List Node
+  trust finishes
+  node, at  ↦ [node]   when node.at = at
+  node, at  ↦ fold node.children [] (found, child ↦ found ▷ ([] ↦ path_to child at; _ ↦ found)) ▷ (
+      []    ↦ [];
+      found ↦ node ∷ found)
+
+own_size : Node → F64
+  node ↦ node.size - fold node.children 0.0 (so_far, child ↦ so_far + child.size)
