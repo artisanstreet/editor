@@ -195,7 +195,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     ! Some told
   desk, Amend thread change ⇒
     (method, path, body) = amended thread change
-    _ ← sent desk.link method path body
+    _                    ← sent desk.link method path body
     ! None
   desk, Forget project ⇒
     _ ← sent desk.link "DELETE" ("/projects/" ⧺ project) (Obj [])
