@@ -7,9 +7,7 @@ use client/pages/usage/state (UsageErrand, UsageMessage)
 use std/format/json (Json)
 use std/time/zone (Zone, utc, zone_from_bytes)
 
-linger = 500
-
-fetched : Link × UsageErrand → Task (List UsageMessage) needs Linking, read_bytes, sleep
+fetched : Link × UsageErrand → Task (List UsageMessage) needs Linking, read_bytes
   link, Count ⇒
     zone  ← zone_here ()
     found ← asked link "/usage/tokens" ▷ (
@@ -22,9 +20,6 @@ fetched : Link × UsageErrand → Task (List UsageMessage) needs Linking, read_b
   link, RefreshLimits engine ⇒
     told ← commanded link (engine_name engine) "refresh-usage"
     ! [Refreshed engine told]
-  _, Linger engine ⇒
-    ← linger @ sleep
-    ! [Lingered engine]
 
 commanded : Link × Text × Text → Task (Maybe Text) needs Linking
   link, engine, command ⇒

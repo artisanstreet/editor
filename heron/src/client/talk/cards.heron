@@ -6,7 +6,7 @@ use client/icons as icons
 use client/icons (icon)
 use client/models/menu (mark)
 use vector/stroke (Pen, Cap, Join)
-use client/parts (full, column, growing, behind, same)
+use client/parts (full, column, growing, behind, same, voiced, unfolding_to)
 use client/shapes (edged, rounded)
 use client/state (Message)
 use client/talk/bulletins (Bulletin, Tint, Sign, Recovery, Remedy, Piece)
@@ -72,8 +72,12 @@ details : Tones × Maybe Text → List (Element Message)
   t, Some text  ↦ [phrase text (words.within (words.label {flowing = Some Folded}) t.text)]
 
 folder : Tones × Text × Bool → Element Message
-  t, key, is_open ↦ small t (is_open ▷ (True ↦ icons.chevron_up; False ↦ icons.chevron_down))
-      (Unfolded key (¬ is_open))
+  t, key, is_open ↦ unfolding_to
+      (voiced
+          (small t (is_open ▷ (True ↦ icons.chevron_up; False ↦ icons.chevron_down))
+              (Unfolded key (¬ is_open)))
+          (is_open ▷ (True ↦ "Hide details"; False ↦ "Show details")))
+      is_open
 
 remedied : Tones × Remedy → Element Message
   t, remedy ↦ box frame [button t Neutral

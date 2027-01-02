@@ -1,6 +1,7 @@
 gives drawer
 
-use client/parts (full, none, column, growing, behind, pressing)
+use role as roles
+use client/parts (full, none, column, growing, behind, pressing, acting, catching)
 use client/shapes (bow, edged, pane)
 use client/state (State, Message, reading_mark)
 use client/talk/outline (Marker, number_width)
@@ -17,26 +18,28 @@ use vector/drawing (Inking)
 use vector/path (Command)
 
 drawer : Tones × State × List Marker × Maybe ℤ × Maybe ℤ × List (Element Message) → Element Message
-  t, state, markers, cursor, call, heading ↦ pressing
-      (box (column {pinned = Some (Sides none none Auto none), most_width = full}) [
-          behind (sheet_marks t),
-          box
-              (frame {
-                  height = Pixels 42.0,
-                  shrink = 0.0,
-                  align = Centred,
-                  padding = Sides (Pixels 16.0) (Pixels 4.0) (Pixels 16.0) none})
-              heading,
-          (box
-              (column {
-                  pinned = Some (Sides (Pixels 10.0) (Pixels 48.0) (Pixels 10.0) (Pixels 12.0)),
-                  clips = True})
-              (map (numbered markers) (n, marker ↦
-                  summoned (n = start) call
-                      (row t (number_width (#markers)) n marker (active = Some n)
-                          (cursor = Some n)))))
-              {key = Some "outline", slides = Some sliding}])
-      Stayed
+  t, state, markers, cursor, call, heading ↦ acting
+      (catching
+          (box (column {pinned = Some (Sides none none Auto none), most_width = full}) [
+              behind (sheet_marks t),
+              box
+                  (frame {
+                      height = Pixels 42.0,
+                      shrink = 0.0,
+                      align = Centred,
+                      padding = Sides (Pixels 16.0) (Pixels 4.0) (Pixels 16.0) none})
+                  heading,
+              (box
+                  (column {
+                      pinned = Some (Sides (Pixels 10.0) (Pixels 48.0) (Pixels 10.0) (Pixels 12.0)),
+                      clips = True})
+                  (map (numbered markers) (n, marker ↦
+                      summoned (n = start) call
+                          (row t (number_width (#markers)) n marker (active = Some n)
+                              (cursor = Some n)))))
+                  {key = Some "outline", slides = Some sliding}])
+          Stayed)
+      roles.Menu
       where active = reading_mark state,
             start  = larger ((cursor ▷ (Some n ↦ n; None ↦ #markers - 1)) - rows_above) 0
 
@@ -65,6 +68,7 @@ row : Tones × F64 × ℤ × Marker × Bool × Bool → Element Message
                       weight = is_active ▷ (True ↦ Some 500; False ↦ None)})]])
       (Aimed marker.position))
       {
+          role = roles.MenuItem,
           look = (touch ↦
               look {face = is_chosen ∨ touch.hovered ▷ (True ↦ Some (pane t 4.4); False ↦ None)})}
 

@@ -8,7 +8,7 @@ use client/icons as icons
 use client/icons (icon)
 use client/notices/warnings (Warning, WarningMessage, tokens_short, warnings_on)
 use client/pages/settings/kit (Weight, Face, button)
-use client/parts (full, none, column, growing, cover, behind, below, same, pressing)
+use client/parts (full, none, column, growing, cover, behind, below, same, pressing, voiced)
 use client/shapes (ridge)
 use client/state (State, Message)
 use client/talk/bulletins (moment)
@@ -61,7 +61,8 @@ stacked : Tones × State × Thread × Warning × Warning → List (Element Messa
                   pack = AtMiddle})
               [raised_card t False (frame {width = Share 0.95, height = full}) []],
           front,
-          pressing (box (frame {height = Pixels peek}) []) (Warned (OpenedOut True))])
+          voiced (pressing (box (frame {height = Pixels peek}) []) (Warned (OpenedOut True)))
+              "Show cache warning"])
       where front = (noticed t state thread one True) {entered = Some (Warned (OpenedOut True))}
 
 raised_card : Tones × Bool × Frame × List (Element Message) → Element Message
@@ -95,7 +96,7 @@ noticed : Tones × State × Thread × Warning × Bool → Element Message
                     [
                         sign,
                         box growing [phrase name (words.label {weight = Some 600})],
-                        small t icons.x (Warned (Hushed thread.id warning))])
+                        voiced (small t icons.x (Warned (Hushed thread.id warning))) "Dismiss"])
 
 stretched : Element Message → Element Message
   one ↦ one {frame = one.frame {width = full}}

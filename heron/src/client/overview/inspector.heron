@@ -5,13 +5,12 @@ use api/inspector (InspectorAgent, InspectorWorkflow, InspectorTerminal)
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/overview/agents (card_of, target_of, task_of)
-use client/overview/cards (Side, agent_card)
+use client/explaining (explained)
+use client/overview/cards (agent_card)
 use client/overview/details (Details)
 use client/overview/facts (Facts)
-use client/overview/hints (is_shown)
 use client/overview/rows (
-    away, command_label, dot, emblem, glyph, hinted, item_row, label, opening, rule, status_ink,
-    struck_label)
+    command_label, dot, emblem, glyph, item_row, label, opening, rule, status_ink, struck_label)
 use client/parts (column, full, growing, none)
 use client/state (State, Message)
 use client/theme (Mode, Tones)
@@ -28,21 +27,19 @@ use vector/drawing (Drawing)
 
 inspector : Tones × State × Facts × Details → Element Message
   t, state, facts, details ↦ (box (column {grow = 1.0, least_height = none})
-      (troubled t state details.trouble
-          ⧺ grouped t state None (facts_in t facts details.summary.edits)
-          ⧺ grouped t state (Some "Agents") (map details.summary.agents (agent_row t state))
-          ⧺ grouped t state (Some "Checklist") (steps_in t details.summary.plan)
-          ⧺ grouped t state (Some "Terminals")
+      (troubled t details.trouble ⧺ grouped t None (facts_in t facts details.summary.edits)
+          ⧺ grouped t (Some "Agents") (map details.summary.agents (agent_row t state))
+          ⧺ grouped t (Some "Checklist") (steps_in t details.summary.plan)
+          ⧺ grouped t (Some "Terminals")
               (map (keep details.summary.terminals (one ↦ ¬ one.is_background)) (shell_row t))
-          ⧺ grouped t state (Some "In the background")
+          ⧺ grouped t (Some "In the background")
               (map details.summary.workflows (workflow_row t)
                   ⧺ map (keep details.summary.terminals (one ↦ one.is_background)) (shell_row t))))
       {key = Some "inspector list", slides = Some sliding}
 
-grouped : Tones × State × Maybe Text × List (Element Message) → List (Element Message)
-  _, _, _, []              ↦ []
-  t, state, heading, rows  ↦ (heading ▷ (Some text ↦ [away state (titled t text)]; None ↦ []))
-      ⧺ rows ⧺ [away state (rule t 0.0)]
+grouped : Tones × Maybe Text × List (Element Message) → List (Element Message)
+  _, _, []          ↦ []
+  t, heading, rows  ↦ (heading ▷ (Some text ↦ [titled t text]; None ↦ [])) ⧺ rows ⧺ [rule t 0.0]
 
 titled : Tones × Text → Element Message
   t, text ↦ box
@@ -54,12 +51,13 @@ titled : Tones × Text → Element Message
           padding = Sides (Pixels 8.0) none (Pixels 8.0) none})
       [phrase text (words.within words.caption t.muted)]
 
-troubled : Tones × State × Maybe Text → List (Element Message)
-  _, _, None          ↦ []
-  t, state, Some why  ↦ [away state
-      (box (column {shrink = 0.0, align = Leading, line_gap = Pixels 8.0, padding = even 12.0}) [
+troubled : Tones × Maybe Text → List (Element Message)
+  _, None      ↦ []
+  t, Some why  ↦ [box
+      (column {shrink = 0.0, align = Leading, line_gap = Pixels 8.0, padding = even 12.0})
+      [
           phrase why ((words.within words.label t.danger) {flowing = Some Folded}),
-          button t Neutral "Try again" True Rechecked])]
+          button t Neutral "Try again" True Rechecked]]
 
 plain_row : List (Element Message) → Element Message
   children ↦ box
@@ -98,20 +96,16 @@ fact : Tones × Drawing × Text × Maybe Text → Element Message
 
 agent_row : Tones × State → (InspectorAgent → Element Message)
   t, state ↦ (agent ↦
-      ("agent " ⧺ agent.id) ▷ (key ↦
-      hinted
+      explained
           (item_row t 8.0
-              ([
-                      emblem t agent,
-                      box (growing {gap = Pixels 8.0, align = Centred}) [
-                          box (frame {least_width = none}) [label agent.label t.text],
-                          box growing [label (task_of agent) t.muted]],
-                      dot (status_ink t agent.status) (agent.status = Running)]
-                  ⧺ (is_shown state.hint key ▷ (
-                      True  ↦ [agent_card t (Under 40.0) (card_of agent state.book.offers)];
-                      False ↦ [])))
+              [
+                  emblem t agent,
+                  box (growing {gap = Pixels 8.0, align = Centred}) [
+                      box (frame {least_width = none}) [label agent.label t.text],
+                      box growing [label (task_of agent) t.muted]],
+                  dot (status_ink t agent.status) (agent.status = Running)]
               (opening (target_of agent)))
-          key))
+          (agent_card t (card_of agent state.book.offers)))
 
 steps_in : Tones × Rows PlanStep → List (Element Message)
   t, Rows steps          ↦ map steps (step ↦ plain_row [step_label t step])

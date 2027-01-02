@@ -1,0 +1,71 @@
+gives explained, labelled_by, pointed_out, detailed, warned, hint_card, carded
+
+use client/moving (fading)
+use client/parts (behind, below, column, same)
+use client/shapes (ridge)
+use client/theme (Tones, raised, sheet_shade)
+use client/words as words
+use colour (Colour)
+use element (Content, Element, Hint, Mark, Run, inherited, look, box, phrase)
+use geometry (Rect)
+use layout (Align, Frame, Length, even)
+use perch (Side, under)
+use text/paragraph (Flowing)
+
+waits = 0.5
+
+explained : ∀ M. Element M × Element M → Element M
+  owner, card ↦ owner {hints = Some (Hint waits under False [fading card])}
+
+labelled_by : ∀ M. Tones × Element M × Text → Element M
+  t, owner, text ↦ explained owner (slip t (phrase text words.label))
+
+pointed_out : ∀ M. Tones × Element M × Text → Element M
+  t, owner, text ↦ owner {
+      hints = Some
+          (Hint waits (under {align = Leading, gap = 1.0, margin = 0.0}) True [slip t
+              (worded t text)])}
+
+warned : ∀ M. Tones × Element M × Text → Element M
+  t, owner, text ↦ owner {
+      hints = Some
+          (Hint waits (under {side = Above, gap = 8.0, margin = 0.0, flips = False}) False [fading
+                  (slip t (worded t text))
+              ▷ (made ↦ made {frame = made.frame {most_width = Pixels 240.0}})])}
+
+detailed : ∀ M. Tones × Element M × Text → Element M
+  t, owner, text ↦ owner {
+      hints = Some
+          (Hint 0.25 under False [fading
+              (carded t (column {width = Pixels 420.0}) [phrase text
+                  (words.caption {flowing = Some Folded})])])}
+
+worded : ∀ M. Tones × Text → Element M
+  t, text ↦ phrase text ((words.within words.caption t.muted) {flowing = Some Folded})
+
+hint_card : ∀ M. Tones × Text × List (Text × Bool) → Element M
+  t, title, body ↦ carded t (column {width = Pixels 280.0})
+      (phrase title (words.label {weight = Some 600, flowing = Some Folded})
+          ∷ (body ▷ (
+              [] ↦ [];
+              _  ↦ [below 4.0
+                  ((phrase "" (words.label {flowing = Some Folded})) {
+                      content = Phrase (map body (text, is_strong ↦
+                          Run text (words.within inherited (is_strong ▷ (
+                              True  ↦ t.text;
+                              False ↦ t.muted)))))})])))
+
+carded : ∀ M. Tones × Frame × List (Element M) → Element M
+  t, place, children ↦ floated t t.card (place {padding = even 16.0}) children
+
+slip : ∀ M. Tones × Element M → Element M
+  t, inside ↦ floated t t.sheet (column {most_width = Pixels 260.0, padding = even 8.0}) [inside]
+
+floated : ∀ M. Tones × Colour × Frame × List (Element M) → Element M
+  t, colour, place, children ↦ (box (place {shrink = 0.0})
+      (children
+          ⧺ [behind (width, height ↦
+              [Drafted (ridge t width height 10.4) (Rect 0.0 0.0 width height)])]))
+      {
+          look = (_ ↦
+              look {fill = Some (raised t colour 1.0), radii = same 10.4, halos = sheet_shade t})}

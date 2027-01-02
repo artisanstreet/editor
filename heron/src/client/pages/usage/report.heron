@@ -14,7 +14,7 @@ use client/pages/usage/lineup (cache_told, lineup_told, model_name, rhythm_told,
 use client/pages/usage/state (UsageMessage)
 use client/pages/usage/story (
     Story, Series, Stretch, cached_tenths, date_told, day_told, hour_told, month_told, stretch_told)
-use client/parts (at, behind, below, column, cover, full, growing, none, pressing, same)
+use client/parts (at, behind, below, column, cover, full, growing, none, pressing, same, catching)
 use client/shapes (pane)
 use client/state (Message)
 use client/theme (Tones, veiled)
@@ -122,7 +122,7 @@ chart : Tones × Story × Maybe ℤ → Element Message
       where most = ceiling_of story.lines
 
 slot : ℤ × ℤ → Element Message
-  n, all ↦ (pressing
+  n, all ↦ (catching
       (box
           (frame {
               width = none,

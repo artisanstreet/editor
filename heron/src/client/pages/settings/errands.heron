@@ -27,10 +27,8 @@ fetched : Link × (SettingsMessage → Task 𝟙) × SettingsErrand → Task (Li
   _, _, ReadBuild                ⇒
     found ← plist () ▷ (text ↦ build_in text; ✗ _ ↦ Loose)
     ! [InAbout (Learnt found)]
-  _, _, SaveReport folder text ⇒
-    trouble ← (folder ⧺ "/artisan-diagnostics.txt", bytes text)
-        @ write_bytes
-        ▷ (_ ↦ None; ✗ why ↦ Some (explained why))
+  _, _, SaveReport place text ⇒
+    trouble ← (place, bytes text) @ write_bytes ▷ (_ ↦ None; ✗ why ↦ Some (explained why))
     ! [InAbout (Exported trouble)]
   _, _, _ ⇒ ! []
 

@@ -90,8 +90,11 @@ theme_control : Tones × State → Element Message
   t, state ↦ segments t
       (map
           [
-              (None, "system", glyphs.laptop),
-              (Some Light, "light", glyphs.sun),
-              (Some Dark, "dark", glyphs.moon)]
-          ((mode, name, drawing) ↦
-              (drawing, mode = chosen_mode state.preferences, Preferring "theme" (Str name))))
+              (None, "System", "system", glyphs.laptop),
+              (Some Light, "Light", "light", glyphs.sun),
+              (Some Dark, "Dark", "dark", glyphs.moon)]
+          ((mode, label, name, drawing) ↦ (
+              label,
+              drawing,
+              mode = chosen_mode state.preferences,
+              Preferring "theme" (Str name))))

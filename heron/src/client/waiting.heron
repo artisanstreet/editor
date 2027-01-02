@@ -4,7 +4,7 @@ use api/thread (Queued)
 use client/buttons (subtle)
 use client/icons as icons
 use client/icons (icon)
-use client/parts (full, none, column, growing, behind, same, pressing)
+use client/parts (full, none, column, growing, behind, same, pressing, voiced)
 use client/queue as queues
 use client/queue (Lineup, Editing, Tending, Opened, row_height)
 use client/shapes (ridge)
@@ -12,8 +12,10 @@ use client/state (State, Message, queue_here)
 use client/theme (Mode, Tones, black, picking, raised, veiled, white)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
+use role (unsaid)
 use element (
-    Element, Content, Entry, Look, Mark, Paint, Role, Slide, Stray, Stroke, Tall, inherited, look,
+    Element, Content, Entry, Look, Mark, Paint, Slide, Stray, Stroke, Tall, inherited, look,
     sliding, box, phrase)
 use flex (Pack)
 use geometry (Rect)
@@ -36,7 +38,7 @@ waiting_list : Tones × State → List (Element Message)
               (map all (one ↦ row t state.lineup one)))
               {key = Some "rows", slides = Some sliding},
           rule t])
-          {key = Some "waiting"}])
+          {key = Some "waiting", role = roles.Group, said = unsaid {name = "Queued Messages"}}])
 
 heading : Tones → Element Message
   t ↦ box (frame {width = full, height = Pixels row_height, shrink = 0.0, align = Centred}) [
@@ -61,7 +63,8 @@ row : Tones × Lineup × Queued → Element Message
           ⧺ [
               edge [],
               opened_here lineup one.id ▷ (Some opened ↦ rewriting t opened; None ↦ resting t one),
-              edge [subtle t icons.x True (Tended (Remove one.id))]]))
+              edge [voiced (subtle t icons.x True (Tended (Remove one.id)))
+                  "Remove queued message"]]))
       {
           key = Some one.id,
           strays = held ▷ (Some by ↦ Held (0.0, by); None ↦ Gliding),
@@ -92,6 +95,8 @@ resting : Tones × Queued → Element Message
               ((words.within words.prose t.text) {flowing = Some Trimmed})]])
       (Tended (Edit one.id)))
       {
+          said = unsaid {
+              help = "Edit this queued message. Drag it, or press Alt+Up or Alt+Down, to change the order."},
           struck = (stroke ↦ stroke ▷ (
               Stroke "up" False False True False   ↦ Some (Tended (Nudge one.id False));
               Stroke "down" False False True False ↦ Some (Tended (Nudge one.id True));
@@ -107,7 +112,8 @@ rewriting : Tones × Opened → Element Message
       [])
       {
           key = Some "rewriting",
-          role = TextField,
+          role = roles.TextField,
+          said = unsaid {name = "Queued message"},
           wakes = Some 0,
           slides = Some sliding,
           left = Some (Tended Leave),

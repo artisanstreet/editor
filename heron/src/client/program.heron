@@ -7,6 +7,7 @@ use client/forge/courier (Errand, Couriering, couriered, pause)
 use client/forge/link (Link, linked_far)
 use std/number/integer (smaller)
 use client/forge/places (Noting, file_read, turned_to_host, host_dropped)
+use client/pages/settings/about/state as about
 use client/pages/settings/account/errands as accounts
 use client/pages/settings/account/errands (Accounting)
 use client/pages/settings/account/state (AccountErrand, AccountMessage)
@@ -41,9 +42,10 @@ use client/pages/pages (Page, PageErrand, PageMessage)
 use client/state (State, Place, Menu, Message, first, step, markers_here)
 use client/talk/outline (Steer, steered)
 use client/voice/dictating (Dictating, tended_voice)
-use client/voice/dictation (VoiceErrand, VoiceMessage)
+use client/voice/dictation (type VoiceErrand, VoiceMessage)
 use client/enclosures (Origin)
 use client/entry/state as entry
+use client/notices/alerts (Alert)
 use client/notices/reach as reaches
 use client/entry/state (type EntryErrand)
 use editing (type Edit)
@@ -82,6 +84,9 @@ editor : Program State Message Errand =
         shaded = (is_dark ↦ Some (Shaded is_dark)),
         moves = (state ↦ folds.is_moving state.sidebar),
         passed = (now ↦ Some (Beating now)),
+        fronted = (is_front ↦ Some (Fronted is_front)),
+        placed = (path ↦ Some (Paged (ToSettings (InAbout (about.PlaceChosen path))))),
+        called = (tag ↦ Some (Called tag)),
         zoom = scale_in}
 
 scale_in : State → F64
@@ -105,6 +110,11 @@ service : Errand → Maybe SystemAsk
   Browse url                       ↦ Some (OpenLink url)
   Reveal path                      ↦ Some (ShowFile path)
   PutOnBoard text                  ↦ Some (CopyText text)
+  Alarm Begin                      ↦ Some WantNotices
+  Alarm (Post tag title body)      ↦ Some (ShowNotice tag title body)
+  Alarm (Withdraw tag)             ↦ Some (DropNotice tag)
+  Alarm (Badge words_on)           ↦ Some (ShowBadge words_on)
+  Alarm ComeForward                ↦ Some ComeFront
   ForPage (ForSettings (Ask ask))  ↦ Some ask
   ForPage (ForSettings (ForAccount ChoosePicture))  ↦
       Some (PickOne "Choose a profile picture" ["png", "jpg", "jpeg", "webp"])

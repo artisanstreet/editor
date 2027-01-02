@@ -1,10 +1,11 @@
 gives view
 
 use client/pages/settings/places as places
-use api/engine (EngineId, engine_name)
+use api/engine (EngineId, display_name, engine_name)
 use api/skill (CatalogSkill, SkillEngineState, SkillEngineStatus, SkillOrigin)
 use client/buttons (Weight, button, pictured, subtle)
 use client/carved (switch)
+use client/explaining (pointed_out)
 use client/forge/book (Book)
 use client/icons as icons
 use client/icons (icon, whole)
@@ -17,13 +18,15 @@ use client/pages/marketplace/state (
     installed_of, is_reading, pending_on, problems)
 use client/pages/notice (notice)
 use client/pages/pages (Page, PageMessage)
-use client/parts (behind, column, filling, full, growing, none, pressing, same)
+use client/parts (
+    behind, column, filling, full, growing, none, pressing, same, voiced, acting, headed_as)
 use client/shapes (ridge)
 use client/state (State, Message)
 use client/theme (Tones, Mode, field_shade, picking, raised, sheet_shade, veiled)
 use client/words as words
 use colour (Colour, in_bytes)
-use element (Element, Content, Mark, Paint, Look, Role, Entry, Slide, look, box, phrase)
+use role as roles
+use element (Element, Content, Mark, Paint, Look, Entry, Slide, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame, even)
@@ -52,7 +55,7 @@ listing : Tones × Book × MarketplaceState → Element Message
 
 hero : Tones × Book × MarketplaceState → Element Message
   t, book, page ↦ box (column {width = full, shrink = 0.0, align = Centred, padding = even 32.0}) [
-      phrase "Marketplace" words.heading,
+      headed_as 1 (phrase "Marketplace" words.heading),
       box
           (column {
               width = full,
@@ -81,7 +84,9 @@ well : Tones × MarketplaceState → Element Message
                       pack = AtMiddle})
                   [icon icons.search 20.0 t.muted],
               field t page]
-          ⧺ (page.query ▷ ("" ↦ []; _ ↦ [subtle t icons.x True (told (Typed ""))]))))
+          ⧺ (page.query ▷ (
+              "" ↦ [];
+              _  ↦ [voiced (subtle t icons.x True (told (Typed ""))) "Clear the search"]))))
       {
           look = (_ ↦ look {
               fill = Some (raised t (well_base t) 1.0),
@@ -100,7 +105,7 @@ field : Tones × MarketplaceState → Element Message
       [])
       {
           key = Some "marketplace search",
-          role = TextField,
+          role = roles.TextField,
           wakes = Some 0,
           lettering = words.label,
           content = Field (Entry {
@@ -170,9 +175,10 @@ complaint : Tones × MarketplaceState × Problem × List (Element Message) → E
       actions
 
 waiting : Tones → Element Message
-  t ↦ box (frame {width = full, shrink = 0.0, pack = AtMiddle, padding = even 24.0}) [(box
-      (frame {width = Pixels 65.6, height = Pixels 108.07, shrink = 0.0}) [])
-      {content = (icon icons.wordmark_stacked 1.0 t.text).content}]
+  t ↦ box (frame {width = full, shrink = 0.0, pack = AtMiddle, padding = even 24.0}) [voiced
+      (acting (box (frame {width = Pixels 65.6, height = Pixels 108.07, shrink = 0.0}) [])
+          {content = (icon icons.wordmark_stacked 1.0 t.text).content} roles.Progress)
+      "Loading"]
 
 shown : Tones × MarketplaceState × Line → Element Message
   t, page, Quarantine summary                     ↦ quarantine t page summary
@@ -235,8 +241,11 @@ description : Tones × Item → Element Message
                   align = Baseline,
                   gap = Pixels 8.0})
               [
-                  box (frame {most_width = Share 0.6, least_width = none}) [phrase (item_name item)
-                      (words.label {weight = Some 500, flowing = Some Trimmed})],
+                  pointed_out t
+                      (box (frame {most_width = Share 0.6, least_width = none}) [phrase
+                          (item_name item)
+                          (words.label {weight = Some 500, flowing = Some Trimmed})])
+                      (item_name item),
                   dimmed t (meta_of item)]]
           ⧺ (detail_of item ▷ ("" ↦ []; detail ↦ [under [dimmed t detail]]))
           ⧺ (attention_of item ▷ (Some why ↦ [under [warning t why]]; None ↦ [])))
@@ -260,9 +269,25 @@ engine_marks : Tones × Item → List (Element Message)
   _, _            ↦ []
 
 engine_mark : Tones × SkillEngineState → Element Message
-  t, state ↦ (box (frame {shrink = 0.0}) [emblem t state.engine]) {
-      look = (_ ↦ look {
-          opacity = state.status = Synced ∨ state.status = Native ▷ (True ↦ 1.0; False ↦ 0.35)})}
+  t, state ↦ (pointed_out t (box (frame {shrink = 0.0}) [emblem t state.engine])
+      (standing_of state))
+      {
+          look = (_ ↦ look {
+              opacity = state.status = Synced ∨ state.status = Native ▷ (
+                  True  ↦ 1.0;
+                  False ↦ 0.35)})}
+
+standing_of : SkillEngineState → Text
+  state ↦ display_name state.engine ⧺ " · "
+      ⧺ (state.status ▷ (
+          Synced       ↦ "Synced";
+          Native       ↦ "Quarantined from it";
+          Off          ↦ "Off";
+          EngineAbsent ↦ "Not installed";
+          Unavailable  ↦ "Unavailable";
+          Conflict     ↦ "Conflict";
+          NotPresent   ↦ "Didn't have it";
+          _            ↦ "Failed")) ⧺ (state.reason ▷ (Some reason ↦ "\n" ⧺ reason; None ↦ ""))
 
 emblem : Tones × EngineId → Element Message
   _, Claude       ↦ whole icons.claude 16.0
@@ -273,17 +298,20 @@ emblem : Tones × EngineId → Element Message
 control : Tones × Item × Bool × Maybe Act → List (Element Message)
   t, Known skill, is_selected, pending        ↦ skill.origin ▷ (
       Discovered ↦ [box (frame {shrink = 0.0, align = Centred, gap = Pixels 4.0}) [
-          subtle t icons.trash (pending = None) (told (Operated (Change skill.id Discard))),
+          voiced (subtle t icons.trash (pending = None) (told (Operated (Change skill.id Discard))))
+              "Discard",
           install t is_selected (pending = None)
               (pending ▷ (
                   Some (Change _ Adopt)   ↦ "Installing…";
                   Some (Change _ Discard) ↦ "Discarding…";
                   _                       ↦ "Install"))
               (Change skill.id Adopt)]];
-      _          ↦ [switch t skill.is_enabled (pending = None)
-          (told (Operated (Change skill.id (skill.is_enabled ▷ (
-              True  ↦ Disable;
-              False ↦ Enable)))))])
+      _          ↦ [voiced
+          (switch t skill.is_enabled (pending = None)
+              (told (Operated (Change skill.id (skill.is_enabled ▷ (
+                  True  ↦ Disable;
+                  False ↦ Enable))))))
+          skill.name])
   t, Server _ _, _, _                         ↦
       [button t Quiet "Edit" True (Configuring places.Servers)]
   t, Offered listing _, is_selected, pending  ↦ [install t is_selected (pending = None)
@@ -297,7 +325,7 @@ asking_leave : Tones × State × MarketplaceState → Element Message
   t, state, page ↦ box (filling {align = Centred, pack = AtMiddle, padding = even 24.0}) [box
       (column {width = full, most_width = Pixels 468.0, shrink = 0.0})
       ([
-              phrase "Connect to Marketplace?" words.heading,
+              headed_as 1 (phrase "Connect to Marketplace?" words.heading),
               paragraph t
                   "Continuing allows Marketplace to contact Artisan and external catalogs. Searches go to skills.sh and downloads can come from GitHub. No Artisan account is attached.",
               paragraph t "You can turn this off in Settings under Account."]

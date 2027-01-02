@@ -22,9 +22,9 @@ use client/words as words
 use colour (Colour, in_bytes)
 use editing (between)
 use element as element
+use role as roles
 use element (
-    Content, Element, Hidden, Look, Mark, Paint, Role, Run, Slide, Stroke, box, inherited, look,
-    phrase)
+    Content, Element, Hidden, Look, Mark, Paint, Run, Slide, Stroke, box, inherited, look, phrase)
 use geometry (Rect)
 use layout (Align, Frame, Length, Sides, even, frame)
 use plan (Stop)
@@ -85,7 +85,7 @@ searching : Tones × Palette → Element Message
               [])
               {
                   key = Some "palette query",
-                  role = TextField,
+                  role = roles.TextField,
                   wakes = Some 0,
                   lettering = words.label,
                   struck = (stroke ↦ stroke ▷ (

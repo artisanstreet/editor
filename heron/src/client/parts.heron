@@ -1,7 +1,9 @@
-gives full, none, column, filling, cover, at, blank, behind, same, pressing, growing, floating,
-    below
+gives full, none, column, filling, cover, at, blank, behind, same, pressing, catching, voiced,
+    acting, unfolding_to, headed_as, labelled, growing, floating, keyed, below
 
-use element (Element, Content, Mark, Role, box)
+use element (Element, Content, Mark, box)
+use role as roles
+use role (type Role)
 use geometry (Radii)
 use layout (Length, Sides, Flow, Frame, frame)
 
@@ -27,7 +29,47 @@ behind : ∀ M. (F64 × F64 → List Mark) → Element M
   marks ↦ (box (frame {pinned = Some cover}) []) {content = Canvas marks}
 
 pressing : ∀ M. Element M × M → Element M
-  element, message ↦ element {role = Button, pressed = Some message}
+  element, message ↦ element {role = roles.Button, pressed = Some message}
+
+catching : ∀ M. Element M × M → Element M
+  element, message ↦ element {role = roles.Group, pressed = Some message}
+
+voiced : ∀ M. Element M × Text → Element M
+  element, name ↦ element {said = element.said {name}}
+
+acting : ∀ M. Element M × Role → Element M
+  element, role ↦ element {role}
+
+unfolding_to : ∀ M. Element M × Bool → Element M
+  element, is_open ↦ element {said = element.said {expanded = Some is_open}}
+
+headed_as : ∀ M. ℤ × Element M → Element M
+  level, element ↦ acting element (roles.Heading level)
+
+labelled : ∀ M. Element M × Element M → Element M
+  text, control ↦ filled_in (first_words text) control
+
+filled_in : ∀ M. Text × Element M → Element M
+  name, one ↦ lacks_name one ▷ (
+      True  ↦ voiced one name;
+      False ↦ one {children = map one.children (child ↦ filled_in name child)})
+
+lacks_name : ∀ M. Element M → Bool
+  one ↦ one.said.name = ""
+      ∧ (one.role ▷ (
+          roles.Switch _   ↦ True;
+          roles.Choice     ↦ True;
+          roles.RadioGroup ↦ True;
+          roles.TextField  ↦ True;
+          roles.Button     ↦ first_words one = "";
+          _                ↦ False))
+
+first_words : ∀ M. Element M → Text
+  one ↦ one.content ▷ (
+      Phrase runs ↦ join (map runs (run ↦ run.text)) "";
+      _           ↦ fold one.children "" (found, child ↦ found ▷ (
+          "" ↦ first_words child;
+          _  ↦ found)))
 
 same : F64 → Radii
   r ↦ Radii r r r r
@@ -35,6 +77,9 @@ same : F64 → Radii
 below : ∀ M. F64 × Element M → Element M
   distance, element ↦
       element {frame = element.frame {margin = Sides none (Pixels distance) none none}}
+
+keyed : ∀ M. Text × Element M → Element M
+  name, element ↦ element {key = Some name}
 
 floating : ∀ M. Element M → Element M
   element ↦ element {floats = True}

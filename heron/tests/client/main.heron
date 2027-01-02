@@ -59,18 +59,21 @@ use json (read, items_at, with_member)
 use plan (Kind)
 use screen (Room, still)
 use element (Stroke)
-use session (refreshed, nearing)
+use session (refreshed, drowsed, nearing)
 use session as session
 use geometry (Point)
 use editing (Edit)
+use access as access
+use access (type Sign)
+use mac/signs (signs)
 use stage
 use std/data/bytes (lossy_text)
 use std/data/list (find_first, flat_map, drop, range)
 use std/data/map (put, values)
 use std/format/json (Json)
-use std/number/float (read_float)
+use std/number/float (read_float, show_float)
 use std/number/integer (whole)
-use std/text/text (split, split_once)
+use std/text/text (split, split_once, repeat)
 use text/typesetter (Source)
 
 ports Rehearsing = Staging, Connecting, read_bytes, write_bytes, print, now, sleep
@@ -220,6 +223,14 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     state            ← each_file desk folder errands state
     ! live {state}
   desk, ("drop", path), live   ⇒ ⇒ with_step desk live (Enclosing [AtPath path])
+  desk, ("signs", _), live    ⇒
+    (stage, kept)        ← open_stage desk.sources
+    (stage, _, drawn, _) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes []
+    ← close_stage stage
+    found                = signs live drawn
+    ← (join (map found (sign ↦ sign_line found sign)) "\n" ⧺ "\n") @ print
+    ! live
   desk, ("draw", place), live  ⇒
     ← drawn desk.sources live place
     ! live
@@ -254,6 +265,70 @@ said_on : Post × session.Live State × Message → Task (session.Live State) �
     turned               = session.told_on editor live drawn message
     ← each_posted desk.errands turned.errands
     ! turned.live
+
+sign_line : List Sign × Sign → Text
+  all, sign ↦ join
+      [
+          repeat "  " (depth_of all sign.parent 0),
+          kind_name sign.kind,
+          " \"",
+          sign.label,
+          "\"",
+          sign.value ▷ ("" ↦ ""; value ↦ " = " ⧺ value),
+          noted sign.pressable " press",
+          noted sign.focused " focused",
+          noted (¬ sign.enabled) " disabled",
+          noted sign.on " on",
+          noted (sign.selected = Some True) " selected",
+          noted sign.has_menu " menu",
+          noted (¬ sign.seen) " unseen",
+          sign.expanded ▷ (Some True ↦ " open"; Some False ↦ " shut"; None ↦ ""),
+          sign.place ▷ ((x, y, width, height) ↦
+              " @" ⧺ join (map [x, y, width, height] (n ↦ show_float (floor n))) ",")]
+      ""
+
+noted : Bool × Text → Text
+  True, word  ↦ word
+  False, _    ↦ ""
+
+depth_of : List Sign × ℤ × ℤ → ℤ
+  trust finishes
+  _, 0, depth         ↦ depth
+  all, parent, depth  ↦ drop all (parent - 1) ▷ (
+      sign ∷ _ ↦ depth_of all sign.parent (depth + 1);
+      []       ↦ depth)
+
+kind_name : access.Kind → Text
+  kind ↦ kind ▷ (
+      access.Group      ↦ "group";
+      access.Words      ↦ "words";
+      access.Button     ↦ "button";
+      access.Checkbox   ↦ "checkbox";
+      access.Switch     ↦ "switch";
+      access.Radio      ↦ "radio";
+      access.RadioGroup ↦ "radio group";
+      access.Tab        ↦ "tab";
+      access.TabList    ↦ "tab list";
+      access.Field      ↦ "field";
+      access.Area       ↦ "area";
+      access.Link       ↦ "link";
+      access.Heading _  ↦ "heading";
+      access.Listing    ↦ "list";
+      access.Item       ↦ "item";
+      access.ListBox    ↦ "list box";
+      access.Option     ↦ "option";
+      access.Menu       ↦ "menu";
+      access.MenuItem   ↦ "menu item";
+      access.Choice     ↦ "choice";
+      access.Dialog     ↦ "dialog";
+      access.Picture    ↦ "picture";
+      access.Slider     ↦ "slider";
+      access.Progress   ↦ "progress";
+      access.Scroller   ↦ "scroller";
+      access.Divider    ↦ "divider";
+      access.Table      ↦ "table";
+      access.Record     ↦ "row";
+      access.Cell       ↦ "cell")
 
 each_file : Post × Text × List Errand × State → Task State ✗ Text needs Rehearsing
   _, _, [], state                          ⇒ ! state
@@ -291,7 +366,9 @@ each_touch : Post × Stage × Kept × List session.Input × session.Live State
   desk, stage, kept, inputs, live  ⇒
     (stage, kept, drawn, _) ←
         staged stage kept (view live.state) live.touched live.picked live.room Bytes []
-    live                    = refreshed live drawn ▷ (Some next ↦ next; None ↦ live)
+    live                    = refreshed live drawn ▷ (
+        Some next ↦ next;
+        None      ↦ drowsed live drawn True ▷ (Some next ↦ next; None ↦ live))
     live                    ← nearing drawn live.room.scale ▷ (
         Some message ↦ with_step desk live message;
         None         ↦ answer live)
@@ -345,7 +422,6 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   desk, ("panel", _), state         ⇒ ⇒ stepped desk state PanelTurned
   desk, ("chose", path), state     ⇒
       ⇒ stepped desk state (Paged (ToSettings (setup.InAccount (account.PictureChosen (Some path)))))
-  desk, ("dwelt", key), state       ⇒ ⇒ stepped desk state (Heard (Dwelt key))
   desk, ("visit", "speech"), state  ⇒ ⇒ stepped desk state (Configuring places.Speech)
   desk, ("visit", "usage"), state   ⇒ ⇒ stepped desk state (Visited Usage)
   desk, ("share", host), state     ⇒ ⇒ stepped desk state (Shared (host = "" ▷ (

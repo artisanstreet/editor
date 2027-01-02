@@ -13,8 +13,9 @@ most_together = 16
 
 embeds_view : Tones × State × Text × Text × List Embed → List (Element Message)
   t, state, item, key, embeds ↦ map (numbered (grouped embeds)) (n, group ↦
-      gallery_view t state (key ⧺ " " ⧺ decimal n)
-          (map group (one ↦ picture_source (thread_id state) item (source_of one.source))))
+      gallery_view t state (key ⧺ " " ⧺ decimal n) (map group (one ↦ (
+          picture_source (thread_id state) item (source_of one.source),
+          one.label ▷ ("" ↦ "Image"; label ↦ label)))))
 
 grouped : List Embed → List (List Embed)
   embeds ↦ flat_map (alike embeds) (group ↦ runs_of group most_together)

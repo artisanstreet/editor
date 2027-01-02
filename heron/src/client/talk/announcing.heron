@@ -1,0 +1,72 @@
+gives announced
+
+use api/engine (display_name)
+use api/thread (Run, Thread)
+use api/thread as api
+use client/forge/book (Page, page_rows, live_text)
+use client/talk/turns as turns
+use content (Content, inline_text)
+use item (Kind)
+use std/data/list (last)
+use std/text/text (split)
+use text/spacing (trimmed)
+
+recently = 10000
+
+announced : Thread × Page × ℤ → Text
+  thread, page, now ↦ turns.standing_of thread page ▷ (
+      None              ↦ "";
+      Some (run, stage) ↦ is_over stage ▷ (
+          True  ↦ is_recent run now ▷ (True ↦ ending run (reply_of page run); False ↦ "");
+          False ↦ moving (display_name run.engine) stage (reply_of page run)))
+
+is_over : turns.Stage → Bool
+  stage ↦ stage ▷ (turns.Settled _ ↦ True; turns.InBackground ↦ True; _ ↦ False)
+
+is_recent : Run × ℤ → Bool
+  run, now ↦ run.ended_at ▷ (Some at ↦ now - at ≤ recently; None ↦ False)
+
+moving : Text × turns.Stage × Text → Text
+  engine, turns.Replying, text   ↦ finished_paragraph text ▷ (
+      "" ↦ engine ⧺ " is replying";
+      _  ↦ finished_paragraph text)
+  engine, turns.WaitingOnYou, _  ↦ engine ⧺ " is waiting for you"
+  engine, _, _                   ↦ engine ⧺ " is working"
+
+ending : Run × Text → Text
+  run, text ↦ run.status ▷ (
+      api.Finished    ↦ last_paragraph text ▷ (
+          ""   ↦ "Reply finished";
+          tail ↦ tail ⧺ "\n\nReply finished");
+      api.Cancelled   ↦ "Reply stopped";
+      api.Interrupted ↦ "Reply stopped";
+      _               ↦ run.error ▷ (
+          Some why ↦ trimmed why ▷ ("" ↦ "Reply failed"; words ↦ "Reply failed: " ⧺ words);
+          None     ↦ "Reply failed"))
+
+reply_of : Page × Run → Text
+  page, run ↦ last (keep (page_rows page) (item ↦
+          item.parent_id = None
+              ∧ item.run_id = Some run.id
+              ∧ (item.kind ▷ (Message _ _ ↦ True; _ ↦ False))))
+      ▷ (
+          Some item ↦ (live_text page item, item.kind) ▷ (
+              (Some text, _)         ↦ text;
+              (None, Message text _) ↦ inline_text text ▷ (Some words ↦ words; None ↦ "");
+              _                      ↦ "");
+          None      ↦ "")
+
+last_paragraph : Text → Text
+  text ↦ last (split text "\n\n") ▷ (Some tail ↦ trimmed tail; None ↦ "")
+
+finished_paragraph : Text → Text
+  text ↦ reverse (split text "\n\n") ▷ (_ ∷ whole ∷ _ ↦ trimmed whole; _ ↦ "")
+
+test finished_paragraph from "the Rust announcer's latest paragraph"
+  "One"                ↦ ""
+  "One\n\nTwo"         ↦ "One"
+  "One\n\nTwo\n\nThr"  ↦ "Two"
+
+test last_paragraph from "the Rust announcer's unread paragraph"
+  "One\n\nTwo"  ↦ "Two"
+  "One\n\n"     ↦ ""

@@ -19,9 +19,10 @@ use client/talk/inline (led_by)
 use client/theme (Tones, Mode, black, field_shade, raised, veiled, white)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
 use element (
-    Element, Content, Mark, Paint, Halo, Lettering, Look, Role, Run, Touch, forever, inherited,
-    look, box, phrase)
+    Element, Content, Mark, Paint, Halo, Lettering, Look, Run, Touch, forever, inherited, look, box,
+    phrase)
 use flex (Pack)
 use geometry (Rect, Placing, Linear, still)
 use layout (Length, Sides, Align, Frame, frame, even)
@@ -152,7 +153,7 @@ ridged : Tones → Element Message
 continue_key : Phase × Message → Element Message
   phase, sending ↦ (box (frame {width = Pixels 36.0, height = Pixels 36.0, shrink = 0.0}) []) {
       key = Some "sign in continue",
-      role = Button,
+      role = roles.Button,
       pressed = (is_locked phase, is_cancellable phase) ▷ (
           (True, True)  ↦ Some (act StartingOver);
           (True, False) ↦ None;
@@ -208,7 +209,7 @@ key_face : Tones × Bool × Text × Frame × List (Element Message) × Message �
               ridged t] ⧺ inside))
       {
           key = Some key,
-          role = Button,
+          role = roles.Button,
           pressed = is_waiting ▷ (True ↦ None; False ↦ Some message),
           look = (_ ↦ plate t)}
 

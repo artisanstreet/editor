@@ -6,8 +6,12 @@ gives Weight ⊎, Face ⊎, title, about, note, label, faint, meta, muted, headi
     otp, lettered, raised_card
 
 use client/icons (icon)
+use client/explaining (detailed)
 use client/menus (seams)
-use client/parts (full, none, column, filling, growing, blank, behind, same, pressing, floating)
+use client/moving (growing_from)
+use client/parts (
+    full, none, column, filling, growing, blank, behind, same, pressing, floating, voiced, acting,
+    catching, headed_as, labelled)
 use client/pages/settings/carve (
     Carve, Kind, carve, rest, press, sunken, overlay, edging, orb, letter_face, small, middle)
 use client/pages/settings/glyphs as glyphs
@@ -16,8 +20,10 @@ use client/state (Message)
 use client/theme (Tones, raised, veiled, white, black, picking, rest_shade, sheet_shade)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
+use role (unsaid)
 use element (
-    Element, Content, Entry, Hidden, Look, Lettering, Mark, Paint, Halo, Role, Slide, Tall, Touch,
+    Element, Content, Entry, Hidden, Look, Lettering, Mark, Paint, Halo, Slide, Tall, Touch,
     inherited, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
@@ -109,7 +115,8 @@ row_of : Element Message × Maybe (Element Message) × Bool → Element Message
               False ↦ Sides (Pixels 20.0) none (Pixels 20.0) none)})
       (box (frame {least_width = none}) [text]
           ∷ (control ▷ (
-              Some one ↦ [box (frame {shrink = 0.0, gap = Pixels 8.0, align = Centred}) [one]];
+              Some one ↦ [box (frame {shrink = 0.0, gap = Pixels 8.0, align = Centred}) [labelled
+                  text one]];
               None     ↦ [])))
 
 row : Tones × Text × Text × Maybe (Element Message) → Element Message
@@ -129,7 +136,7 @@ value_row : Tones × Text × Maybe (Element Message) × Maybe (Element Message) 
       [
           title name,
           box (growing {gap = Pixels 16.0, align = Centred, pack = AtEnd})
-              (listed value ⧺ listed control)]
+              (listed value ⧺ map (listed control) (one ↦ labelled (title name) one))]
 
 listed : ∀ A. Maybe A → List A
   Some one  ↦ [one]
@@ -161,7 +168,8 @@ tiled_row : Maybe (Element Message) × Element Message × Maybe (Element Message
       [box (frame {width = full, gap = Pixels 16.0, align = Centred, pack = Between}) [
           box (frame {gap = Pixels 14.0, align = Centred, least_width = none})
               (listed front ⧺ [text]),
-          box (frame {shrink = 0.0, gap = Pixels 8.0, align = Centred}) (listed control)]]
+          box (frame {shrink = 0.0, gap = Pixels 8.0, align = Centred})
+              (map (listed control) (one ↦ labelled text one))]]
       where room = is_padded ▷ (True ↦ 14.0; False ↦ 10.0)
 
 block : Element Message → Element Message
@@ -228,11 +236,12 @@ switch : Tones × Text × Bool × Bool × Message → Element Message
                           halos = is_on ▷ (True ↦ rest t ⧺ press t; False ↦ rest t)})},
               behind (edging t 18.0)])
           message)
-          {key = Some key, role = Checkbox is_on, look = well t 18.0})
+          {key = Some key, role = roles.Switch is_on, look = well t 18.0})
 
 picker : Tones × Text × F64 × Text × Bool × Message × List (Element Message) → Element Message
   t, key, width, shown, is_open, message, lines ↦
-      picker_with t key width shown is_open message (menu t (key ⧺ " choices") width 42.0 lines)
+      picker_with t key width shown is_open message
+          (acting (menu t (key ⧺ " choices") width 42.0 lines) roles.ListBox)
 
 picker_with : Tones × Text × F64 × Text × Bool × Message × Element Message → Element Message
   t, key, width, shown, is_open, message, list ↦
@@ -252,7 +261,11 @@ picker_with : Tones × Text × F64 × Text × Bool × Message × Element Message
                           icon glyphs.chevron_down 13.0 (carve t).dim,
                           behind (edging t middle)])
                   message)
-                  {key = Some key, look = well t middle} ∷ (is_open ▷ (True ↦ [list]; False ↦ [])))
+                  {
+                      key = Some key,
+                      role = roles.Choice,
+                      said = unsaid {value = shown, expanded = Some is_open},
+                      look = well t middle} ∷ (is_open ▷ (True ↦ [list]; False ↦ [])))
 
 most_menu = 288.0
 
@@ -260,18 +273,27 @@ menu : Tones × Text × F64 × F64 × List (Element Message) → Element Message
   t, key, width, down, lines ↦ menu_at t key width (Sides Auto (Pixels down) none Auto) lines
 
 menu_at : Tones × Text × F64 × Sides × List (Element Message) → Element Message
-  t, key, width, place, lines ↦ (pressing
-      (floating
-          (box
-              (column {pinned = Some place, width = Pixels width, padding = even 6.0, shrink = 0.0})
-              [
-                  (box (column {width = full, most_height = Pixels most_menu, clips = True}) lines)
-                      {key = Some key, slides = Some (Slide False (_ ↦ []))},
-                  behind (edging t 10.4)]))
-      Stayed)
-      {
-          look = (_ ↦
-              look {fill = Some (raised t t.sheet 1.0), radii = same 10.4, halos = sheet_shade t})}
+  t, key, width, place, lines ↦ growing_from (0.0, 0.0)
+      ((catching
+          (floating
+              (box
+                  (column {
+                      pinned = Some place,
+                      width = Pixels width,
+                      padding = even 6.0,
+                      shrink = 0.0})
+                  [
+                      (box (column {width = full, most_height = Pixels most_menu, clips = True})
+                          lines)
+                          {key = Some key, slides = Some (Slide False (_ ↦ []))},
+                      behind (edging t 10.4)]))
+          Stayed)
+          {
+              role = roles.Menu,
+              look = (_ ↦ look {
+                  fill = Some (raised t t.sheet 1.0),
+                  radii = same 10.4,
+                  halos = sheet_shade t})})
 
 menu_line : Tones × Line → Element Message
   t, Choice name drawing is_grave message  ↦ (pressing
@@ -288,7 +310,7 @@ menu_line : Tones × Line → Element Message
               phrase name (words.within (lettered 14.0 21.0 400) ink),
               icon drawing 15.0 (is_grave ▷ (True ↦ veiled ink 0.68; False ↦ (carve t).dim))])
       message)
-      {look = (touch ↦ look {face = glow t touch 5.0})}
+      {role = roles.MenuItem, look = (touch ↦ look {face = glow t touch 5.0})}
       where ink = is_grave ▷ (True ↦ (carve t).bad; False ↦ t.text)
   t, Gap  ↦ box
       (column {
@@ -299,10 +321,11 @@ menu_line : Tones × Line → Element Message
 glow : Tones × Touch × F64 → Maybe (F64 × F64 → List Mark)
   t, touch, radius ↦ touch.hovered ▷ (True ↦ Some (pane t radius); False ↦ None)
 
-segments : Tones × List (Drawing × Bool × Message) → Element Message
+segments : Tones × List (Text × Drawing × Bool × Message) → Element Message
   t, all ↦ segmented t
-      (map all ((drawing, is_on, message) ↦
-          segment t segment_frame (icon drawing 16.0 (segment_ink t is_on)) is_on message))
+      (map all ((name, drawing, is_on, message) ↦
+          voiced (segment t segment_frame (icon drawing 16.0 (segment_ink t is_on)) is_on message)
+              name))
 
 worded_segments : Tones × List (Text × Bool × Message) → Element Message
   t, all ↦ segmented t
@@ -334,18 +357,20 @@ segmented : Tones × List (Element Message) → Element Message
           align = Centred,
           padding = even 4.0})
       (all ⧺ [behind (edging t middle)]))
-      {look = well t middle}
+      {role = roles.RadioGroup, look = well t middle}
 
 segment : Tones × Frame × Element Message × Bool × Message → Element Message
-  t, place, inside, is_on, message ↦ pressing
-      (box place
-          ((is_on ▷ (
-                  True  ↦ [(box (frame {pinned = Some (Sides none none none none)}) [
-                      behind (orb t Pill 5.0),
-                      behind (edging t 5.0)])
-                      {look = (_ ↦ look {radii = same 5.0, halos = rest t ⧺ press t})}];
-                  False ↦ [])) ⧺ [inside]))
-      message
+  t, place, inside, is_on, message ↦ acting
+      (pressing
+          (box place
+              ((is_on ▷ (
+                      True  ↦ [(box (frame {pinned = Some (Sides none none none none)}) [
+                          behind (orb t Pill 5.0),
+                          behind (edging t 5.0)])
+                          {look = (_ ↦ look {radii = same 5.0, halos = rest t ⧺ press t})}];
+                      False ↦ [])) ⧺ [inside]))
+          message)
+      (roles.Radio is_on)
 
 button : Tones × Text × Weight × Face × Bool × Message → Element Message
   t, key, weight, face, is_ready, message ↦ keyed key
@@ -448,7 +473,7 @@ typed : Tones × Text × Text × Text × Bool × Lettering × (Text → Message)
           [])
           {
               key = Some key,
-              role = TextField,
+              role = roles.TextField,
               lettering,
               slides = folds ▷ (True ↦ Some (Slide False (_ ↦ [])); False ↦ None),
               content = Field (Entry {
@@ -473,7 +498,8 @@ field : Tones × Text × Text × Text × (Text → Message) × Maybe Message →
 named_field : Tones × Text × Element Message → Element Message
   t, name, one ↦ box (growing {flow = column.flow}) [
       phrase name (muted t (lettered 13.12 20.0 500)),
-      box (frame {width = full, margin = Sides none (Pixels 6.0) none none}) [one]]
+      box (frame {width = full, margin = Sides none (Pixels 6.0) none none}) [labelled (title name)
+          one]]
 
 callout : Tones × Colour × Text → Element Message
   _, ink, text ↦ (box (column {width = full, padding = even 12.0}) [phrase text
@@ -503,9 +529,13 @@ trouble : Tones × Text × Maybe Text × Bool × Message × List (Element Messag
                                   margin = Sides none (Pixels 8.0) none none})
                               (buttons
                                   ⧺ (detail ▷ (
-                                      Some _ ↦ [pressing (phrase "Details" (muted t words.caption))
+                                      Some more ↦ [pressing
+                                          (detailed t
+                                              (box (frame {shrink = 0.0}) [phrase "Details"
+                                                  (muted t words.caption)])
+                                              more)
                                           telling];
-                                      None   ↦ [])))]))
+                                      None      ↦ [])))]))
                       ⧺ ((detail, is_told) ▷ (
                           (Some more, True) ↦ [(box
                               (column {margin = Sides none (Pixels 8.0) none none})
@@ -556,13 +586,14 @@ text_area : Tones × Text × Text × F64 × (Text → Message) → Element Messa
       {look = well t middle}
 
 otp : Tones × Text → Element Message
-  t, code ↦ box (frame {width = full, gap = Pixels 4.0, pack = AtMiddle, align = Centred})
+  t, code ↦ (box (frame {width = full, gap = Pixels 4.0, pack = AtMiddle, align = Centred})
       (map (characters code) (letter ↦ letter = '-' ▷ (
           True  ↦ box (code_cell 12.0) [digit t "-"];
           False ↦ (box (code_cell (#(characters code) > 9 ▷ (True ↦ 25.0; False ↦ 38.0))) [
               digit t (text letter),
               behind (edging t middle)])
-              {look = well t middle})))
+              {look = well t middle}))))
+      {role = roles.Picture, said = unsaid {name = code}}
 
 code_cell : F64 → Frame
   width ↦ frame {
@@ -591,36 +622,43 @@ dialog : Tones × Text × F64 × F64 × Message × Message × List (Element Mess
       {key = Some ("dialog " ⧺ name), slides = Some (Slide False (_ ↦ []))}]
 
 framed : Tones × Text × F64 × Message × Message × List (Element Message) → Element Message
-  t, name, width, leaving, outside, inside ↦ (pressing
-      (floating
-          (box
-              (frame {
-                  pinned = Some (Sides none none none none),
-                  align = Centred,
-                  pack = AtMiddle,
-                  padding = even 16.0})
-              [raised_card t 18.4 t.sheet
-                  (column {width = Pixels width, most_height = full, padding = even 8.0})
-                  [
-                      box
-                          (frame {
-                              width = full,
-                              height = Pixels 56.0,
-                              margin = Sides none none none (Pixels 8.0),
-                              shrink = 0.0,
-                              align = Centred,
-                              padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+  t, name, width, leaving, outside, inside ↦ (acting
+      (voiced
+          (pressing
+              (floating
+                  (box
+                      (frame {
+                          pinned = Some (Sides none none none none),
+                          align = Centred,
+                          pack = AtMiddle,
+                          padding = even 16.0})
+                      [raised_card t 18.4 t.sheet
+                          (column {width = Pixels width, most_height = full, padding = even 8.0})
                           [
-                              box growing [phrase name words.heading],
-                              (inked_button t "dialog close" Quiet glyphs.close t.text 32.0 32.0
-                                  True leaving)],
-                      raised_card t 10.4 t.card
-                          (column {width = full, clips = True, least_height = none}) inside]]))
-      outside)
+                              box
+                                  (frame {
+                                      width = full,
+                                      height = Pixels 56.0,
+                                      margin = Sides none none none (Pixels 8.0),
+                                      shrink = 0.0,
+                                      align = Centred,
+                                      padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+                                  [
+                                      box growing [headed_as 1 (phrase name words.heading)],
+                                      voiced
+                                          (inked_button t "dialog close" Quiet glyphs.close t.text
+                                              32.0 32.0 True leaving)
+                                          "Close"],
+                              raised_card t 10.4 t.card
+                                  (column {width = full, clips = True, least_height = none})
+                                  inside]]))
+              outside)
+          name)
+      roles.Dialog)
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
 
 raised_card : Tones × F64 × Colour × Frame × List (Element Message) → Element Message
-  t, radius, colour, place, children ↦ (pressing (box place (children ⧺ [behind (edging t radius)]))
+  t, radius, colour, place, children ↦ (catching (box place (children ⧺ [behind (edging t radius)]))
       Stayed)
       {
           look = (_ ↦

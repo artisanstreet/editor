@@ -5,13 +5,14 @@ use client/icons (icon)
 use client/mentions/catalog (Kind, Row)
 use client/menus (card, line)
 use client/moving (growing_from)
-use client/parts (column, full, none, floating)
+use client/parts (keyed, column, full, none, floating)
 use client/state (Message, MentionAct, State, Mention, Reveal, mentions_here)
 use client/theme (Tones)
 use client/waiting (rule)
 use client/words as words
 use element (Content, Element, Slide, box, phrase, sliding)
 use layout (Frame, Length, Sides, Align, frame)
+use role as roles
 use std/data/list (flat_map, numbered)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing)
@@ -19,15 +20,20 @@ use vector/drawing (Drawing)
 mentions_menu : Tones × State → List (Element Message)
   t, state ↦ mentions_here state ▷ (
       []   ↦ [];
-      rows ↦ [box (column {width = full, height = Pixels 0.0, shrink = 0.0}) [growing_from
-          (0.0, 1.0) (floating (listed t state.mention rows))]])
+      rows ↦ [keyed "mentions menu"
+          (box (column {width = full, height = Pixels 0.0, shrink = 0.0}) [growing_from (0.0, 1.0)
+              (floating (listed t state.mention rows))])])
 
 listed : Tones × Mention × List Row → Element Message
   t, mention, rows ↦ card t t.card 768.0 10.4
           (frame {pinned = Some (Sides none Auto none (Pixels 8.0))})
           [(box (column {width = full, most_height = Pixels shown_height, clips = True})
               (flat_map (numbered rows) (n, row ↦ entry t mention rows n row)))
-              {key = Some "mentions", slides = Some sliding}]
+              {
+                  key = Some "mentions",
+                  role = roles.ListBox,
+                  said = roles.unsaid {name = "Suggestions"},
+                  slides = Some sliding}]
       ▷ (made ↦ made {
           key = Some "mention card",
           yields = True,
@@ -97,4 +103,5 @@ choice : Tones × Row × ℤ × Bool × Bool → Element Message
                   detail ↦ [box (frame {shrink = 0.0, most_width = Pixels 180.0}) [phrase detail
                       ((words.within words.label t.muted) {flowing = Some Trimmed})]])))
           (Mentioned (Plucked n))
-      ▷ (made ↦ made {yields = True, entered = Some (Mentioned (Lit n))})
+      ▷ (made ↦
+          made {role = roles.Option is_lit, yields = True, entered = Some (Mentioned (Lit n))})

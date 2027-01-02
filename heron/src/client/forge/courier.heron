@@ -14,6 +14,7 @@ use client/desktop/session (Following)
 use client/desktop/state (DeskMessage)
 use client/desktop/viewing as desks
 use client/desktop/viewing (type DeskErrand)
+use client/notices/alerts (Alert)
 use client/entry/changes (Call, calls_of)
 use client/entry/state (type EntryErrand, type EntryMessage)
 use client/entry/state as entry
@@ -27,7 +28,7 @@ use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
 use client/talk/outline (markers_from)
-use client/voice/dictation (VoiceErrand)
+use client/voice/dictation (type VoiceErrand)
 use editing (type Edit)
 use client/talk/passages (Passage, Joining, piece_from, joined)
 use content (Ref)
@@ -56,7 +57,6 @@ Errand = Load
        ⊎ Open Text
        ⊎ Older {thread : Text, inside : Maybe Text, before : ℤ, count : ℤ}
        ⊎ Enter {thread : Text, agent : Text}
-       ⊎ Dwell Text
        ⊎ Fetch Text WorkSpan
        ⊎ Skim Text
        ⊎ Peruse Ref
@@ -100,6 +100,7 @@ Errand = Load
        ⊎ ForVoice VoiceErrand
        ⊎ Dictate (List Edit)
        ⊎ Resettle
+       ⊎ Alarm Alert
        ⊎ DismissRollback Rollback
        ⊎ CancelRestart {thread : Text, run : Text, due : ℤ}
 
@@ -177,10 +178,6 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.rest
     line ← start (rested desk key)
     ! watch {rest = Some line}
-  desk, Dwell key, watch ⇒
-    ← stopped watch.dwell
-    line ← start (dwelt desk key)
-    ! watch {dwell = Some line}
   desk, ForPage (ForDesktop errand), watch  ⇒ ⇒ screened desk errand watch
   desk, ForPage errand, watch ⇒
     _ ← start (turned_page desk errand)
@@ -282,13 +279,6 @@ threads_from : Json → Maybe (List Thread)
 
 listing_from : Json → ThreadsPage ✗ Unfit
   value ↦ decoded value shape listing_styles
-
-dwelling = 500
-
-dwelt : ∀ M. Post M × Text → Task 𝟙 needs Couriering
-  desk, key ⇒
-    ← dwelling @ sleep
-    ⇒ tell desk (Dwelt key)
 
 search_pause = 200
 

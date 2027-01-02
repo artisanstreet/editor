@@ -16,7 +16,7 @@ use client/pages/usage/allowances (Group, groups_in, reset_told, checked_told, p
 use client/pages/usage/bands (bands)
 use client/pages/usage/lineup (model_name)
 use client/pages/usage/state (UsageMessage, History)
-use client/parts (below, column, full, growing, none, same)
+use client/parts (below, column, full, growing, none, same, headed_as)
 use client/state (State, Message)
 use client/theme (Tones, veiled)
 use client/words as words
@@ -32,8 +32,8 @@ accounts : Tones × State → List (Element Message)
   t, state ↦ (blocks, trouble) ▷ (
       ([], None) ↦ [];
       _          ↦ [
-              box (column {shrink = 0.0, padding = even 16.0}) [phrase "Account limits and spend"
-                  words.heading],
+              box (column {shrink = 0.0, padding = even 16.0}) [headed_as 2
+                  (phrase "Account limits and spend" words.heading)],
               section t state.book.computer
                   (state.book.is_reached ▷ (True ↦ None; False ↦ Some "Connecting…"))
                   (state.book.is_reached ▷ (

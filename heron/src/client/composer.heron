@@ -9,9 +9,10 @@ use photo (Fit)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/keycap (keycap)
-use client/moving (glimmering, spinning, growing_from)
+use client/explaining (detailed)
+use client/moving (glimmering, spinning, popping)
 use client/waiting (waiting_list)
-use client/parts (full, none, column, growing, behind, same, pressing)
+use client/parts (keyed, full, none, column, growing, behind, same, pressing, voiced)
 use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
 use client/mentions/dressing (dressed)
 use client/mentions/view (mentions_menu)
@@ -28,9 +29,11 @@ use client/voice/reading as readings
 use client/theme (Tones, raised, veiled, white, float_shade, picking)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
+use role (unsaid)
 use element (
-    Element, Content, Tall, Mark, Paint, Look, Entry, Role, Slide, Stroke, inherited, sliding, look,
-    box, phrase)
+    Element, Content, Tall, Mark, Paint, Look, Entry, Slide, Stroke, inherited, sliding, look, box,
+    phrase)
 use flex (Pack)
 use geometry (Rect, Radii, between)
 use layout (Length, Sides, Align, Frame, frame, even)
@@ -48,7 +51,7 @@ fade : Colour × F64 × F64 → Paint
 
 composer : Tones × State → Element Message
   t, state ↦ (box (column {width = full, most_width = Pixels 768.0})
-      (latest t state ⧺ parted t state ⧺ [composing t state]))
+      (latest t state ⧺ parted t state ⧺ [keyed "composing" (composing t state)]))
       {
           measured = (_, height ↦ magnitude (height - state.composer_height) < 0.5 ▷ (
               True  ↦ None;
@@ -57,13 +60,14 @@ composer : Tones × State → Element Message
 
 latest : Tones × State → List (Element Message)
   t, state ↦ (state.is_adrift, state.place) ▷ (
-      (True, Reading _) ↦ [box
+      (True, Reading _) ↦ [keyed "latest"
+          (box
           (frame {
               width = full,
               shrink = 0.0,
               pack = AtMiddle,
               padding = Sides none none none (Pixels 8.0)})
-          [growing_from (0.5, 0.5) (round_button t icons.chevron_down Latest)]];
+              [popping (voiced (round_button t icons.chevron_down Latest) "Jump to latest")])];
       _                 ↦ [])
 
 parted : Tones × State → List (Element Message)
@@ -120,8 +124,8 @@ composing : Tones × State → Element Message
               (model_trigger t state config
                   ∷ (state.place ▷ (Starting ↦ [project_trigger t state]; _ ↦ []))
                   ⧺ (state.menu ▷ (
-                      Models _ _ ↦ [models_menu t state config];
-                      Projects   ↦ [projects_menu t state];
+                      Models _ _ ↦ [keyed "models menu" (models_menu t state config)];
+                      Projects   ↦ [keyed "projects menu" (projects_menu t state)];
                       _          ↦ [])))] ⧺ mentions_menu t state
           ⧺ [(box (column {padding = even 4.0}) [field t state]) {key = Some "body"}]))
       {
@@ -160,10 +164,10 @@ field : Tones × State → Element Message
                           gap = Pixels 3.0})
                       (suggested t state
                           ⧺ [
-                              subtle t icons.paperclip True Attaching,
+                              voiced (subtle t icons.paperclip True Attaching) "Attach files",
                               entry t state (invitation state),
                               send t (trimmed (draft_here state) ≠ "" ∨ #(enclosed_here state) > 0)
-                                  (voice_face state) (primary state)]),
+                                  (interrupts_here state) (voice_face state) (primary state)]),
                   behind (ridge_marks t 11.4)]);
       Some ask ↦ box (column {padding = even 2.0})
           (plate t ∷ waiting_list t state ⧺ troubled t state ⧺ questions t state ask
@@ -224,18 +228,26 @@ tile : Tones × Album × Enclosure → Element Message
               box (frame {pinned = Some (Sides Auto (Pixels 4.0) (Pixels 4.0) Auto)}) [
                   behind (width, height ↦
                       [Plate (Rect 0.0 0.0 width height) (same 2.4) (Solid t.background)]),
-                  small t icons.x (Removed one.id)]])
+                  voiced (small t icons.x (Removed one.id)) (one.is_image ▷ (
+                      True  ↦ "Remove image";
+                      False ↦ "Remove file"))]])
 
 inside : Tones × Album × Enclosure → List (Element Message)
   t, album, one ↦ (one.load, one.is_image) ▷ (
-      (Spoilt _, _)           ↦
-          [pressing (phrase "Failed" (words.within words.caption t.danger)) (SentAgain one.id)];
-      (Uploaded hash, _)      ↦ [pressing
+      (Spoilt why, _)         ↦ [pressing
+          (detailed t
+              (box (frame {width = full, height = full, align = Centred, pack = AtMiddle}) [phrase
+                  "Failed" (words.within words.caption t.danger)])
+              why)
+          (SentAgain one.id)];
+      (Uploaded hash, _)      ↦ [voiced
+          (pressing
           (behind (width, height ↦ shot_at album (picture_key hash thumb_edge) ▷ (
               Some (Got photo _) ↦
                   [Shown photo (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4];
               _                  ↦ [])))
-          (Enlarged (Some (Alone (picture_key hash wide_edge))))];
+              (Enlarged (Some (Alone (picture_key hash wide_edge)))))
+          ("Open " ⧺ one.name ⧺ " preview")];
       (_, True)               ↦ [glimmering 1.0];
       (Elsewhere _ _ True, _) ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
       (Linked _ True, False)  ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
@@ -258,7 +270,8 @@ entry : Tones × State × Text → Element Message
       [])
       {
           key = Some "draft",
-          role = TextField,
+          role = roles.TextField,
+          said = unsaid {name = "Message"},
           wakes = state.writing,
           struck = (stroke ↦ has_list
               ▷ (True ↦ picking_key stroke; False ↦ None)
@@ -305,8 +318,8 @@ reply_key : Tones × State × Ask → Element Message
   t, state, ask ↦ box (frame {width = Pixels 32.0, height = Pixels 32.0, shrink = 0.0}) [
       polar,
       is_ready ▷ (
-          True  ↦ pressing (pad icons.arrow_up True) Submitted;
-          False ↦ pad icons.arrow_up False),
+          True  ↦ voiced (pressing (pad icons.arrow_up True) Submitted) "Send message";
+          False ↦ resting (pad icons.arrow_up False) "Send message"),
       behind (ridge_marks t 6.4)]
       where is_ready =
                 trimmed (draft_here state) ≠ "" ∧ find state.deliveries ask.item ≠ Some Sending
@@ -330,35 +343,41 @@ strip_width : Hearer → F64
 
 voice_key : Hearer → List (Element Message)
   Deaf       ↦ []
-  Idle       ↦ [hearer (pad icons.microphone True)]
-  Listening  ↦ [hearer (pad icons.player_stop_filled True)]
-  Finishing  ↦ [pad icons.player_stop_filled False]
+  Idle       ↦ [voiced (hearer (pad icons.microphone True)) "Dictate"]
+  Listening  ↦ [voiced (hearer (pad icons.player_stop_filled True)) "Stop dictation"]
+  Finishing  ↦ [resting (pad icons.player_stop_filled False) "Finishing dictation"]
 
 hearer : Element Message → Element Message
   face ↦ (pressing face (Voiced Tapped)) {yields = True}
 
-send : Tones × Bool × Hearer × Primary → Element Message
-  t, has_draft, hearing, what ↦ box
+resting : Element Message × Text → Element Message
+  face, name ↦ (voiced face name) {role = roles.Button, enabled = False}
+
+send : Tones × Bool × Bool × Hearer × Primary → Element Message
+  t, has_draft, interrupts, hearing, what ↦ box
       (frame {
           width = Pixels (strip_width hearing),
           height = Pixels 32.0,
           shrink = 0.0,
           gap = Pixels 4.0})
       (polar ∷ stash_key has_draft ∷ voice_key hearing
-          ⧺ [primary_key what, behind (ridge_marks t 6.4)])
+          ⧺ [primary_key what interrupts, behind (ridge_marks t 6.4)])
 
 stash_key : Bool → Element Message
-  True   ↦ pressing (pad icons.archive True) Stashing
-  False  ↦ pad icons.archive False
+  True   ↦ voiced (pressing (pad icons.archive True) Stashing) "Stash draft"
+  False  ↦ resting (pad icons.archive False) "Stash draft"
 
-primary_key : Primary → Element Message
-  ToStop      ↦ pressing (pad icons.player_stop_filled True) Halted
-  Stopped     ↦ pad icons.player_stop_filled False
-  ToContinue  ↦ pressing (pad icons.player_play_filled True) Resumed
-  Continued   ↦ pad icons.player_play_filled False
-  Passing     ↦ boxed (spinning 16.0 white)
-  Ready       ↦ pressing (pad icons.arrow_up True) Submitted
-  Unready     ↦ pad icons.arrow_up False
+primary_key : Primary × Bool → Element Message
+  what, interrupts ↦ what ▷ (
+      ToStop     ↦ voiced (pressing (pad icons.player_stop_filled True) Halted) "Stop";
+      Stopped    ↦ resting (pad icons.player_stop_filled False) "Stop";
+      ToContinue ↦ voiced (pressing (pad icons.player_play_filled True) Resumed) continuing;
+      Continued  ↦ resting (pad icons.player_play_filled False) continuing;
+      Passing    ↦ resting (boxed (spinning 16.0 white)) "Sending message";
+      Ready      ↦ voiced (pressing (pad icons.arrow_up True) Submitted) steering;
+      Unready    ↦ resting (pad icons.arrow_up False) steering)
+      where continuing = "Continue where it stopped",
+            steering   = interrupts ▷ (True ↦ "Interrupt and steer"; False ↦ "Send message")
 
 Primary = ToStop ⊎ Stopped ⊎ ToContinue ⊎ Continued ⊎ Passing ⊎ Ready ⊎ Unready
 

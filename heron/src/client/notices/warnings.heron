@@ -10,7 +10,7 @@ use std/format/json (Json, member)
 Warning        = Restarting {run : Text, due : ℤ} ⊎ Uncached {run : Text, tokens : ℤ}
 Gap            = Complete ⊎ Indexing ⊎ Incomplete
 Rollback       = Rollback {found : ℤ, restored : ℤ, set_aside : Text, is_stuck : Bool}
-Search         = Searched Gap ⊎ Unsearched Text
+Search         = Searching ⊎ Searched Gap ⊎ Unsearched Text
 Warnings       = Warnings {restarts : Map Text Text, caches : Map Text Text, is_open : Bool}
 WarningMessage = Hushed {thread : Text, warning : Warning}
                ⊎ OpenedOut Bool
@@ -22,7 +22,7 @@ warned : Warnings × WarningMessage → Warnings
   warnings, message ↦ message ▷ (
       Hushed thread (Restarting run _) ↦ warnings {restarts = put warnings.restarts thread run};
       Hushed thread (Uncached run _)   ↦ warnings {caches = put warnings.caches thread run};
-      OpenedOut is_open                   ↦ warnings {is_open};
+      OpenedOut is_open                ↦ warnings {is_open};
       _                                ↦ warnings)
 
 warnings_on : Warnings × Json × Thread × Run × ℤ → List Warning
