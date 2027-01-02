@@ -1,10 +1,11 @@
 gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
     draft_here, config_here, project_here, enclosed_here, is_busy, asks_here, asked_here, sheet_of,
-    is_reachable, markers_here, reading_mark, shown_home
+    is_reachable, markers_here, reading_mark, shown_home, queue_here, queues_here, interrupts_here,
+    resumes_here, is_sending, hint_here
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
-use api/thread (Config, Thread, is_unread)
+use api/thread (Config, Queued, Thread, is_unread)
 use client/album (Album, Shot, no_album, awaiting, developed, known_as)
 use client/forge/pictures (picture_key)
 use client/talk/shots (keys_of, thumb_edge)
@@ -18,8 +19,11 @@ use client/drafts/papers (saved_images, saved_files, unpacked)
 use client/drafts/kept as shelf
 use client/drafts/kept (Kept, KeepErrand, nothing_kept, at_hand, contents_at)
 use client/drafts/shelf (ShelfNews)
-use client/drafts/submission (Outgoing, Goal)
-use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows, first_position)
+use client/drafts/submission (Outgoing, Goal, Timing, Parcel, parcel_from, item_from, thread_from)
+use client/forge/book (
+    Book, News, no_book, heard, turned_to, is_running, page_rows, first_position, sent_from_here,
+    taken_back, queued_in, can_queue, can_continue, is_interrupting)
+use element (Drag)
 use client/finding (Hit)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
@@ -31,17 +35,20 @@ use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
 use client/forge/courier (Errand, Amendment, page_size)
 use client/models/offers (settled, opening_config)
+use client/queue as queues
+use client/queue (Lineup, Tending, Placement, Rewording, no_lineup)
 use client/talk/landing (Aim, Chase, chase)
+use client/talk/passages (wanted)
 use client/talk/outline (Marker, current)
 use client/talk/turns (missing_work, opens_turn, rows_of)
 use client/theme (Mode, mode_in)
-use json (with_member)
+use json (text_at, with_member)
 use content (Rows)
 use item (Answer, Decision)
 use models/rules (Axis)
 use std/format/json (Json)
 use std/data/list (flat_map, any, find_first)
-use std/data/map (Map, empty, find, put)
+use std/data/map (Map, empty, find, has, put, values)
 use std/data/map as maps
 use std/time/zone (Zone, utc)
 use text/spacing (trimmed)
@@ -88,8 +95,12 @@ State   = State {
     enclosures : Map Text (List Enclosure),
     tickets : ℤ,
     zone : Zone,
-    awaited : List Place,
+    awaited : List Pending,
+    lineup : Lineup,
+    is_writing : Bool,
+    is_parted : Bool,
     composer_height : F64}
+Pending = Pending {place : Place, timing : Timing}
 Message = Heard News
         ⊎ Picked Text
         ⊎ Jumped {thread : Text, position : ℤ}
@@ -98,6 +109,10 @@ Message = Heard News
         ⊎ Renewed
         ⊎ Wrote Text
         ⊎ Submitted
+        ⊎ LinedUp
+        ⊎ Untroubled
+        ⊎ Resumed
+        ⊎ Tended Tending
         ⊎ Shelf ShelfNews
         ⊎ Stashing
         ⊎ Restored Text
@@ -147,7 +162,7 @@ Message = Heard News
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] 0.0
+    0 utc [] no_lineup False False 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -231,10 +246,120 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
+  state, message ↦ stepped (state {is_writing = goes_on_writing state message}) message
+
+goes_on_writing : State × Message → Bool
+  state, message ↦ message ▷ (
+      Heard _        ↦ state.is_writing;
+      Composed _     ↦ state.is_writing;
+      Shelf _        ↦ state.is_writing;
+      Submitted      ↦ True;
+      LinedUp        ↦ True;
+      Resumed        ↦ True;
+      Halted         ↦ True;
+      Stashing       ↦ True;
+      Restored _     ↦ True;
+      Untroubled     ↦ True;
+      Tended Save    ↦ True;
+      Tended Discard ↦ True;
+      _              ↦ False)
+
+stepped : State × Message → State × List Errand
   state, message ↦
       shelved (departed state (taken state message)) ▷ ((next, errands) ↦
       develop next (thumbs (enclosed_here next)) ▷ ((last, more) ↦
-      (last, errands ⧺ more ⧺ beats state message last)))
+      left_queue state last ▷ ((end, rest) ↦
+      (end, errands ⧺ more ⧺ rest ⧺ beats state message end))))
+
+left_queue : State × State → State × List Errand
+  before, after  ↦ (after, [])   when before.place = after.place
+  before, after  ↦ queues.closed before.lineup (queue_here before) ▷ ((_, change) ↦
+      (after {lineup = no_lineup}, rewords before change))
+
+queue_here : State → List Queued
+  state ↦ state.place ▷ (Reading thread ↦ queued_in state.book thread; _ ↦ [])
+
+rewords : State × Maybe Rewording → List Errand
+  state, change ↦ (state.place, change) ▷ (
+      (Reading thread, Some (Rewording item text)) ↦ [Reword thread item text];
+      _ ↦ [])
+
+queues_here : State → Bool
+  state ↦ state.place ▷ (
+      Reading thread ↦ asked_here state = None ∧ can_queue state.book thread;
+      _              ↦ False)
+
+interrupts_here : State → Bool
+  state ↦ state.place ▷ (
+      Reading thread ↦ asked_here state = None ∧ is_interrupting state.book thread;
+      _              ↦ False)
+
+resumes_here : State → Bool
+  state ↦ state.place ▷ (
+      Reading thread ↦ asked_here state = None ∧ can_continue state.book thread;
+      _              ↦ False)
+
+is_sending : State → Bool
+  state ↦ state.place ▷ (
+      Reading thread ↦ any state.book.sent (item ↦ item.thread_id = thread);
+      _              ↦ False)
+
+hint_here : State → Maybe Text
+  state ↦ state.place ▷ (
+      Reading thread ↦ asked_here state ≠ None ∨ is_busy state ∨ draft_here state ≠ "" ▷ (
+          True  ↦ None;
+          False ↦ find state.book.hints thread);
+      _              ↦ None)
+
+tended : State × Tending → State × List Errand
+  state, act ↦ state.place ▷ (
+      Reading thread ↦ act ▷ (
+          Edit item           ↦ saved ▷ ((next, change) ↦ (
+              state {lineup = queues.opening next item},
+              rewords state change ⧺ [Retrieve thread item]));
+          Type text           ↦ (state {lineup = queues.typed state.lineup text}, []);
+          Save                ↦ kept;
+          Leave               ↦ kept;
+          Discard             ↦ (state {lineup = queues.discarded state.lineup}, []);
+          Remove item         ↦
+              (state {lineup = queues.removed state.lineup item}, [Unqueue thread item]);
+          Haul item drag      ↦ hauled state thread item drag;
+          Nudge item is_later ↦ queues.nudged state.lineup queued item is_later ▷ (
+              Some change ↦ (
+                  state {lineup = queues.placed state.lineup queued change},
+                  repositions thread (Some change));
+              None        ↦ (state, [])));
+      _              ↦ (state, []))
+      where queued = queue_here state,
+            saved  = queues.closed state.lineup queued,
+            kept   = saved ▷ ((next, change) ↦ (state {lineup = next}, rewords state change))
+
+hauled : State × Text × Text × Drag → State × List Errand
+  state, thread, item, Drag (_, by) is_over ↦ queues.pulled state.lineup queued item by ▷ (next ↦
+      is_over ▷ (
+          False ↦ (state {lineup = next}, []);
+          True  ↦ queues.let_go next queued ▷ ((lineup, change) ↦
+              (state {lineup}, repositions thread change))))
+      where queued = queue_here state
+
+repositions : Text × Maybe Placement → List Errand
+  thread, Some (Placement item before)  ↦ [Reposition thread item before]
+  _, None                               ↦ []
+
+in_line : State → State
+  state ↦ queues.followed state.lineup (queue_here state) ▷ ((lineup, lost) ↦ lost ▷ (
+      Some (Rewording _ text) ↦ with_lost_words (state {lineup}) text;
+      None                    ↦ state {lineup}))
+
+with_lost_words : State × Text → State
+  state, text ↦ state {
+      drafts = put state.drafts key (find state.drafts key ▷ (
+          Some before ↦ trimmed before = "" ▷ (True ↦ text; False ↦ before ⧺ "\n\n" ⧺ text);
+          None        ↦ text))}
+      where key = place_key state
+
+is_lined_up : State × Text → Bool
+  state, item ↦ any (queue_here state) (one ↦ one.id = item)
 
 thumbs : List Enclosure → List Text
   all ↦ map (saved_images all) (hash ↦ picture_key hash thumb_edge)
@@ -257,8 +382,9 @@ pace : State → ℤ
 
 taken : State × Message → State × List Errand
   state, Heard news             ↦
-      noticed (told (state {book = heard state.book news}) news) news ▷ ((next, errands) ↦
-      pictures_due next news ▷ ((last, more) ↦ (last, errands ⧺ more)))
+      noticed (told (in_line (state {book = heard state.book news})) news) news ▷ ((next, errands) ↦
+      pictures_due next news ▷ ((next, more) ↦
+      passages_due next ▷ ((last, texts) ↦ (last, errands ⧺ more ⧺ texts))))
   state, Picked thread          ↦ picked state thread
   state, Jumped thread at       ↦ jumped state thread at
   state, Aimed at               ↦ aimed state at
@@ -274,10 +400,13 @@ taken : State × Message → State × List Errand
           drafts = put state.drafts (writing_key state) text,
           awaited = no_longer state.awaited (place_key state)},
       [])
-  state, Submitted              ↦ (trimmed (draft_here state), asked_here state) ▷ (
-      ("", Some _)     ↦ (state, []);
-      (text, Some ask) ↦ replied state ask (Typed text);
-      (_, None)        ↦ launched state)
+  state, Submitted              ↦ entered state Now
+  state, LinedUp                ↦ entered state (queues_here state ▷ (
+      True  ↦ AfterTurn;
+      False ↦ Now))
+  state, Resumed                ↦ (state, state.place ▷ (Reading thread ↦ [Resume thread]; _ ↦ []))
+  state, Tended act             ↦ tended state act
+  state, Untroubled             ↦ (state {trouble = None}, [])
   state, Zoned zone             ↦ (state {zone}, [])
   state, Composed height        ↦ (state {composer_height = height}, [])
   state, Attaching              ↦ (state, [PickAttachments])
@@ -408,18 +537,34 @@ markers_here : State → List Marker
 reading_mark : State → Maybe ℤ
   state ↦ state.sought ▷ (Some aim ↦ current (markers_here state) aim.position; None ↦ None)
 
+entered : State × Timing → State × List Errand
+  state, timing ↦ (trimmed (draft_here state), asked_here state) ▷ (
+      ("", Some _)     ↦ (state, []);
+      (text, Some ask) ↦ replied state ask (Typed text);
+      (_, None)        ↦ launched state timing)
+
 pictures_due : State × News → State × List Errand
   state, news ↦ news ▷ (
       Opened _ _    ↦ here;
       Earlier _ _   ↦ here;
       Fetched _ _ _ ↦ here;
       Came _        ↦ here;
+      Learned _ _   ↦ here;
       _             ↦ (state, []))
       where here = (thread_here state, state.book.page) ▷ (
                 (Some thread, Some page) ↦ develop state
                     (flat_map (rows_of thread page state.unfolded state.now) (row ↦
                         keys_of row.block));
                 _                        ↦ (state, []))
+
+passages_due : State → State × List Errand
+  state ↦ state.book.page ▷ (
+      None      ↦ (state, []);
+      Some page ↦ wanted page.passages (values page.items) ▷ (
+          (_, [])         ↦ (state, []);
+          (passages, due) ↦ (
+              state {book = state.book {page = Some (page {passages})}},
+              map due (ref ↦ Peruse ref))))
 
 develop : State × List Text → State × List Errand
   state, keys ↦
@@ -519,18 +664,15 @@ enclosing : State × List Origin → State × List Errand
           map done.added (one ↦ Enclose key one))))
       where key = place_key state
 
-no_longer : List Place × Text → List Place
-  [], _              ↦ []
-  place ∷ rest, key  ↦ key_of place = key ▷ (
-      True  ↦ no_longer rest key;
-      False ↦ place ∷ no_longer rest key)
+no_longer : List Pending × Text → List Pending
+  all, key ↦ keep all (one ↦ key_of one.place ≠ key)
 
-launched : State → State × List Errand
-  state ↦ standing (enclosed_here state) (trimmed (draft_here state)) ▷ (
+launched : State × Timing → State × List Errand
+  state, timing ↦ standing (enclosed_here state) (trimmed (draft_here state)) ▷ (
       Vacant               ↦ (at_rest, []);
-      Waiting              ↦ (at_rest {awaited = state.place ∷ at_rest.awaited}, []);
+      Waiting              ↦ (at_rest {awaited = Pending state.place timing ∷ at_rest.awaited}, []);
       Blocked why          ↦ (at_rest {trouble = Some why}, []);
-      Sendable text images ↦ submitted at_rest text images)
+      Sendable text images ↦ submitted at_rest timing text images)
       where at_rest = state {awaited = no_longer state.awaited (place_key state)}
 
 arrived : State × Text × ℤ × Load → State × List Errand
@@ -539,22 +681,23 @@ arrived : State × Text × ℤ × Load → State × List Errand
       ▷ ((next, kept) ↦
           shown next load
               ▷ ((next, more) ↦ (next, kept ⧺ more))
-              ▷ ((next, errands) ↦ find_first next.awaited (place ↦ key_of place = key) ▷ (
-                  Some place ↦ launched (next {place}) ▷ ((sent, more) ↦
+              ▷ ((next, errands) ↦ find_first next.awaited (one ↦ key_of one.place = key) ▷ (
+                  Some (Pending place timing) ↦ launched (next {place}) timing ▷ ((sent, more) ↦
                       (sent {place = state.place}, errands ⧺ more));
-                  None       ↦ (next, errands))))
+                  None                        ↦ (next, errands))))
 
 shown : State × Load → State × List Errand
   state, Uploaded hash  ↦ develop state [picture_key hash thumb_edge]
   state, _              ↦ (state, [])
 
-submitted : State × Text × List Text → State × List Errand
-  state, text, images ↦ state.place ▷ (
-      Reading thread ↦
-          sent_off state (Outgoing (ToThread thread) text images (find state.configs thread));
+submitted : State × Timing × Text × List Text → State × List Errand
+  state, timing, text, images ↦ state.place ▷ (
+      Reading thread ↦ sent_off state
+          (Outgoing (ToThread thread) text images (find state.configs thread)
+              (timing = Now ∧ interrupts_here state ▷ (True ↦ Interrupting; False ↦ timing)));
       _              ↦ (project_here state, config_here state) ▷ (
           (Some project, Some config) ↦
-              sent_off state (Outgoing (ToProject project config) text images None);
+              sent_off state (Outgoing (ToProject project config) text images None Now);
           (None, _) ↦ (state {menu = Projects}, []);
           (_, None) ↦ (state {menu = Models None None}, [])))
 
@@ -635,12 +778,58 @@ shelved : State × List Errand → State × List Errand
 shelf_told : State × ShelfNews → State × List Errand
   state, Unshelved seed host found why  ↦ shelf.unshelved state.kept seed host found
       ▷ ((kept, errands) ↦ with_shelf (laid_open (state {kept, trouble = why})) (kept, errands))
-  state, Stamped id submission          ↦
-      (state {kept = shelf.posted state.kept id submission}, [Deliver id submission])
+  state, Stamped id submission          ↦ (
+      sent_ahead (state {kept = shelf.posted state.kept id submission}) submission,
+      [Deliver id submission])
   state, Expired id round               ↦ with_shelf state (shelf.expired state.kept id round)
   state, Unkept why                     ↦ (
       state {trouble = Some ("Artisan couldn't save your unsent draft to this device. " ⧺ why)},
       [])
+
+sent_ahead : State × Json → State
+  state, submission ↦ parcel_from submission ▷ (
+      None        ↦ state;
+      Some parcel ↦ with_opening state parcel ▷ (next ↦ item_from parcel state.now ▷ (
+          Some item ↦ next {book = sent_from_here next.book item};
+          None      ↦ next)))
+
+with_opening : State × Parcel → State
+  state, parcel ↦ thread_from parcel state.now ▷ (
+      None        ↦ state;
+      Some thread ↦ has state.book.threads thread.id ▷ (
+          True  ↦ state;
+          False ↦ opened_ahead
+              (state {book = state.book {threads = put state.book.threads thread.id thread}})
+              thread.id))
+
+opened_ahead : State × Text → State
+  state, thread ↦ state.place = Starting ▷ (
+      False ↦ state;
+      True  ↦ state {place = Reading thread, book = settled_page (turned_to state.book thread)})
+
+settled_page : Book → Book
+  book ↦ book {page = book.page ▷ (Some page ↦ Some (page {is_loaded = True}); None ↦ None)}
+
+called_back : State × Text → State
+  state, draft ↦ find state.kept.drafts draft ▷ (
+      None      ↦ state;
+      Some kept ↦ drafts.post_of kept ▷ (
+          Some post ↦ parcel_from post.submission ▷ (
+              Some parcel ↦ without_parcel state parcel;
+              None        ↦ state);
+          None      ↦ state))
+
+without_parcel : State × Parcel → State
+  state, parcel ↦ parcel.create ≠ None ∧ is_provisional state parcel.thread ▷ (
+      True  ↦ (state {book = book {threads = maps.drop book.threads parcel.thread}}) ▷ (next ↦
+          state.place = Reading parcel.thread ▷ (True ↦ next {place = Starting}; False ↦ next));
+      False ↦ state {book})
+      where book = text_at parcel.message "id" ▷ (
+                Some id ↦ taken_back state.book id;
+                None    ↦ state.book)
+
+is_provisional : State × Text → Bool
+  state, thread ↦ find state.book.threads thread ▷ (Some found ↦ found.seq = 0; None ↦ False)
 
 settled_at : State × Text × (State × List Errand) → State × List Errand
   state, key, after ↦ any (enclosed_at state key) (one ↦ one.load = Packing) ▷ (
@@ -668,11 +857,26 @@ back : State × Text × (Kept × List KeepErrand) → State × List Errand
       None       ↦ (state, []))
 
 told : State × News → State × List Errand
-  state, Made thread                 ↦
-      (state {place = Reading thread, book = turned_to state.book thread}, [Open thread])
+  state, Made thread                 ↦ (
+      state,
+      state.place = Reading thread ▷ (True ↦ [Open thread]; False ↦ []))
+  state, Retrieved message           ↦
+      (state {lineup = queues.unfolded_as state.lineup message}, [])
+  state, Unworded item text why      ↦ (
+      is_lined_up state item ▷ (
+          True  ↦ state {
+              lineup = queues.unworded state.lineup item,
+              trouble = Some ("Couldn't edit the queued message. " ⧺ why)};
+          False ↦ with_lost_words state text),
+      [])
+  state, Unmoved item why            ↦ (
+      is_lined_up state item ▷ (
+          True  ↦ state {lineup = state.lineup {order = None}, trouble = Some why};
+          False ↦ state),
+      [])
   state, Passed id                   ↦ back state id (shelf.accepted state.kept id)
   state, Bounced id why              ↦ back
-      (state {trouble = Some ("Couldn't send the message. " ⧺ why)}) id
+      ((called_back state id) {trouble = Some ("Couldn't send the message. " ⧺ why)}) id
       (shelf.returned state.kept id)
   state, Settled project             ↦ (
       state {
@@ -693,12 +897,11 @@ told : State × News → State × List Errand
   state, Located path                ↦ (state, [Reveal path])
   state, Lost path why               ↦ (state {lost = Some (path, why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
-  state, Loaded _                    ↦ loaded (state {trouble = None, reaching = False})
+  state, Loaded _                    ↦ loaded (state {is_parted = False, reaching = False})
       ▷ ((next, errands) ↦
           (next, errands ⧺ map state.book.projects (project ↦ Identify project.id)))
-  state, Rejoined                    ↦ paced (state {trouble = None, reaching = False})
-  state, Parted _                    ↦
-      (state {trouble = Some "We can't reach Artisan on this Mac. We'll keep trying."}, [])
+  state, Rejoined                    ↦ paced (state {is_parted = False, reaching = False})
+  state, Parted _                    ↦ (state {is_parted = True}, [])
   state, Struck now                  ↦ paced (state {now})
   state, Came (Envelope _ _ Reset)   ↦ (
       state,

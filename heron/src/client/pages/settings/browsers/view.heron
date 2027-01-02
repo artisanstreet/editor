@@ -35,15 +35,15 @@ can_pair : State → Bool
 
 readiness : Tones × State → List (Row (Element Message))
   t, state ↦ state.book.browsers ▷ (
-      Listening _               ↦ [];
-      Starting                  ↦ [Beside (note t "Forge is getting ready for browsers…")];
-      Unheard                   ↦ [Beside
+      Listening _          ↦ [];
+      Starting             ↦ [Beside (note t "Forge is getting ready for browsers…")];
+      Unheard              ↦ [Beside
           (block
               (told_problem t state
                   (Problem "This Forge doesn't know about browsers yet."
                       (Some "Update Artisan on that computer to pair a browser."))
                   []))];
-      Unavailable address why _ ↦ [Beside (block (told_problem t state (blocked address why) []))])
+      Barred address why _ ↦ [Beside (block (told_problem t state (blocked address why) []))])
 
 blocked : Text × Blocked → Problem
   address, PortInUse           ↦ Problem "Browsers can't connect yet."

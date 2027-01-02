@@ -1,25 +1,41 @@
-gives Outgoing ⊎, Goal ⊎, submission_of, Parcel ⊎, parcel_from
+gives Outgoing ⊎, Goal ⊎, Timing ⊎, submission_of, Parcel ⊎, parcel_from, item_from, thread_from
 
 use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
-use api/thread (Config, new_config)
+use api/thread (Config, StoredItem, Thread, new_config)
 use api/engine (EngineId)
-use json (at, text_at, with_member, same)
+use content (Content)
+use item (Kind, Status)
+use json (at, items_at, text_at, with_member, same)
+use std/data/list (flat_map)
 use std/format/json (Json)
 use wire
 
 Goal     = ToThread Text ⊎ ToProject {project : Text, config : Config}
-Outgoing = Outgoing {goal : Goal, text : Text, images : List Text, config : Maybe Config}
+Timing   = Now ⊎ Interrupting ⊎ AfterTurn
+Outgoing = Outgoing {
+    goal : Goal,
+    text : Text,
+    images : List Text,
+    config : Maybe Config,
+    timing : Timing}
 Parcel   = Parcel {thread : Text, create : Maybe Json, message : Json, is_queued : Bool}
 
 submission_of : Outgoing × Maybe Json × Text × Text → Json
   out, before, item, thread ↦ before ▷ (
       None     ↦ fresh;
-      Some old ↦ resends fresh old ▷ (True ↦ old; False ↦ retried fresh old))
+      Some old ↦ resends fresh old ▷ (
+          True  ↦ with_member old "timing" (at fresh "timing");
+          False ↦ retried fresh old))
       where fresh = fresh_submission out item thread
 
 fresh_submission : Outgoing × Text × Text → Json
   out, item, new_thread ↦ Obj [
-      ("message", message_json (SendMessage item out.text out.images out.config None Queue)),
+      (
+          "message",
+          message_json
+              (SendMessage item out.text out.images out.config None (out.timing = Interrupting ▷ (
+                  True  ↦ Interrupt;
+                  False ↦ Queue)))),
       (
           "create",
           out.goal ▷ (
@@ -27,7 +43,7 @@ fresh_submission : Outgoing × Text × Text → Json
               ToProject project config ↦ encoded
                   (NewThread new_thread project config None None None) shape message_styles)),
       ("thread", Str (out.goal ▷ (ToThread thread ↦ thread; ToProject _ _ ↦ new_thread))),
-      ("timing", Str "now")]
+      ("timing", Str (out.timing = AfterTurn ▷ (True ↦ "after_turn"; False ↦ "now")))]
 
 resends : Json × Json → Bool
   fresh, old ↦ is_same_place
@@ -68,13 +84,60 @@ parcel_from : Json → Maybe Parcel
           is_queued = text_at submission "timing" = Some "after_turn"});
       _                          ↦ None)
 
+item_from : Parcel × ℤ → Maybe StoredItem
+  Parcel thread _ message False, now  ↦ text_at message "id" ▷ (
+      Some id ↦ Some (StoredItem {
+          id,
+          thread_id = thread,
+          position = 0,
+          seq = 0,
+          run_id = None,
+          parent_id = None,
+          status = Done,
+          created_at = now,
+          updated_at = now,
+          kind = UserMessage {
+              text = Inline (text_at message "text" ▷ (Some text ↦ text; None ↦ "")),
+              images = flat_map (items_at message "images" ▷ (Some all ↦ all; None ↦ [])) (one ↦
+                  one ▷ (Str hash ↦ [hash]; _ ↦ [])),
+              is_steer = False,
+              from_agent = None,
+              sender = None}});
+      None    ↦ None)
+  _, _                                ↦ None
+
+thread_from : Parcel × ℤ → Maybe Thread
+  Parcel _ (Some create) _ _, now  ↦ decoded create shape message_styles ▷ (
+      NewThread id project_id config _ _ _ ↦ Some (Thread {
+          id,
+          project_id,
+          title = None,
+          config,
+          activity_seq = 0,
+          activity_at = now,
+          prompted_at = Some now,
+          read_seq = 0,
+          is_marked_unread = False,
+          settled_seq = 0,
+          seq = 0,
+          created_at = now,
+          updated_at = now,
+          is_archived = False,
+          parent_thread_id = None,
+          spawned_by = None,
+          parked_until = None,
+          has_background_work = False,
+          queued = []});
+      ✗ _ ↦ None)
+  _, _                             ↦ None
+
 ids_after : (Text × Text × Bool) × (Text × Text × Bool) → List (Maybe Text)
   first, second ↦
       [text_at (at sent "message") "id", text_at sent "thread", text_at (at sent "create") "id"]
       where out  = ((text, place, is_new) ↦
                 Outgoing
                     (is_new ▷ (True ↦ ToProject place (new_config Claude); False ↦ ToThread place))
-                    text [] None),
+                    text [] None Now),
             old  = submission_of (out first) None "i1" "t1",
             sent = submission_of (out second) (Some old) "i2" "t2"
 

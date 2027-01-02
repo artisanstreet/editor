@@ -1,13 +1,16 @@
-gives growing_from, appearing, gleaming, glimmering
+gives growing_from, appearing, gleaming, glimmering, spinning
 
 use client/theme (Tones)
 use client/parts (behind)
-use colour (Colour)
-use element (Element, Mark, Paint, Look, Gleam, Stance, forever, look)
+use colour (Colour, in_bytes)
+use element (Element, Mark, Paint, Look, Gleam, Stance, forever, look, box)
 use geometry (Rect)
+use layout (Length, Frame, frame)
 use std/data/list (range)
 use std/number/float (magnitude, maximum)
+use std/number/elementary (sin, cos)
 use vector/drawing (Inking)
+use vector/stroke (Cap, Join, Pen)
 use vector/path (Command)
 use motion (Curve, smooth_out, ease_in_out, eased, along)
 
@@ -35,6 +38,21 @@ gleaming : ∀ M. Tones × Element M → Element M
       lives = forever,
       look = (touch ↦ (element.look touch) {
           gleam = Some (Gleam {target = t.text, spread = 36.0, phase = touch.age / sweep})})}
+
+turn = 6.283185307179586
+
+spinning : ∀ M. F64 × Colour → Element M
+  size, ink ↦ (box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) []) {
+      lives = forever,
+      look = (touch ↦ look {face = Some (_, _ ↦ [ring size ink (touch.age - 0.25)])})}
+
+ring : F64 × Colour × F64 → Mark
+  size, ink, from ↦ Traced
+      [Move (point from), Arc (radius, radius) 0.0 True True (point (from + 0.75))]
+      (Drawn (Pen 1.5 Dome Round)) (Solid (in_bytes ink))
+      where radius = size * 0.5 - 1.5,
+            point  = (at ↦
+                (size * 0.5 + radius * cos (at * turn), size * 0.5 + radius * sin (at * turn)))
 
 strips = 36
 

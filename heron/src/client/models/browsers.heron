@@ -10,13 +10,13 @@ PairedBrowser = PairedBrowser {id : Text, name : Text, presence : Presence}
 Browsers      = Unheard
               ⊎ Starting
               ⊎ Listening (List PairedBrowser)
-              ⊎ Unavailable {address : Text, reason : Blocked, paired : List PairedBrowser}
+              ⊎ Barred {address : Text, reason : Blocked, paired : List PairedBrowser}
 
 browsers_from : Json → Browsers
   value ↦ text_at value "state" ▷ (
       Some "starting"    ↦ Starting;
       Some "listening"   ↦ Listening (paired_from value);
-      Some "unavailable" ↦ Unavailable {
+      Some "unavailable" ↦ Barred {
           address = text_at value "address" ▷ (Some address ↦ address; None ↦ ""),
           reason = reason_in (at value "problem"),
           paired = paired_from value};
@@ -44,6 +44,6 @@ presence_in : Json → Presence
       _                ↦ LastSeen (count_at value "last_seen" ▷ (Some at ↦ at; None ↦ 0)))
 
 paired_in : Browsers → List PairedBrowser
-  Listening paired        ↦ paired
-  Unavailable _ _ paired  ↦ paired
-  _                       ↦ []
+  Listening paired   ↦ paired
+  Barred _ _ paired  ↦ paired
+  _                  ↦ []
