@@ -1,0 +1,314 @@
+gives tongue_of
+
+use client/talk/code/tongue (
+    Quote, Hole, Calls, Declaring, Titles, Shape, Tongue, tongue, words_of, mark, line_mark,
+    long_mark, letter_mark)
+use std/text/text (lower)
+
+tongue_of : Text → Maybe Tongue
+  name ↦ lower name ▷ (
+      "bash"       ↦ Some bash;
+      "sh"         ↦ Some bash;
+      "shell"      ↦ Some bash;
+      "zsh"        ↦ Some bash;
+      "c"          ↦ Some c;
+      "h"          ↦ Some c;
+      "csharp"     ↦ Some csharp;
+      "cs"         ↦ Some csharp;
+      "c#"         ↦ Some csharp;
+      "cpp"        ↦ Some cpp;
+      "c++"        ↦ Some cpp;
+      "cc"         ↦ Some cpp;
+      "cxx"        ↦ Some cpp;
+      "hpp"        ↦ Some cpp;
+      "hxx"        ↦ Some cpp;
+      "go"         ↦ Some go;
+      "golang"     ↦ Some go;
+      "java"       ↦ Some java;
+      "javascript" ↦ Some javascript;
+      "js"         ↦ Some javascript;
+      "jsx"        ↦ Some javascript;
+      "mjs"        ↦ Some javascript;
+      "cjs"        ↦ Some javascript;
+      "json"       ↦ Some json;
+      "jsonc"      ↦ Some json;
+      "lua"        ↦ Some lua;
+      "nix"        ↦ Some nix;
+      "php"        ↦ Some php;
+      "powershell" ↦ Some powershell;
+      "ps1"        ↦ Some powershell;
+      "pwsh"       ↦ Some powershell;
+      "python"     ↦ Some python;
+      "py"         ↦ Some python;
+      "python3"    ↦ Some python;
+      "ruby"       ↦ Some ruby;
+      "rb"         ↦ Some ruby;
+      "rust"       ↦ Some rust;
+      "rs"         ↦ Some rust;
+      "sql"        ↦ Some sql;
+      "postgres"   ↦ Some sql;
+      "postgresql" ↦ Some sql;
+      "sqlite"     ↦ Some sql;
+      "mysql"      ↦ Some sql;
+      "swift"      ↦ Some swift;
+      "toml"       ↦ Some toml;
+      "tsx"        ↦ Some typescript;
+      "typescript" ↦ Some typescript;
+      "ts"         ↦ Some typescript;
+      "mts"        ↦ Some typescript;
+      "cts"        ↦ Some typescript;
+      "zig"        ↦ Some zig;
+      _            ↦ None)
+
+raw : Text → Quote
+  sign ↦ (mark sign) {slashes = False}
+
+holed : Quote × Text × Text → Quote
+  quote, opens, closes ↦ quote {hole = Some (Hole opens closes True)}
+
+opened : Quote → Quote
+  quote ↦ quote {hole = Some (Hole "\\(" ")" False)}
+
+rust = tongue {
+    shape = Rusty,
+    quotes = [
+        (raw "r#\"") {closes = "\"#", folds = True},
+        (raw "r\"") {closes = "\"", folds = True},
+        (raw "br\"") {closes = "\"", folds = True},
+        long_mark "\"",
+        letter_mark],
+    prefixes = words_of "b c",
+    reserved = words_of
+        "as async await break const continue default dyn else enum extern fn for gen if impl in let loop match mod move pub ref return static struct trait type unsafe use where while yield crate mut super",
+    figures = words_of "true false",
+    kinds = words_of "u8 i8 u16 i16 u32 i32 u64 i64 u128 i128 isize usize f32 f64 bool str char",
+    shapers = words_of "struct enum trait union type",
+    namers = words_of "fn",
+    titles = Titled False}
+
+script_words = "as async await break case catch class const continue debugger default delete do else export extends finally for from function get if import in instanceof let new of return set static switch throw try typeof var void while with yield"
+
+javascript = tongue {
+    shape = Scripted,
+    extra = "$",
+    sigils = "#",
+    quotes = [line_mark, mark "'", holed (long_mark "`") "${" "}"],
+    reserved = words_of script_words,
+    loose = words_of
+        "as async from get of set static target abstract declare type readonly override satisfies namespace module",
+    figures = words_of "true false null undefined",
+    shapers = words_of "class",
+    namers = words_of "function",
+    titles = Titled True,
+    titles_first = True}
+
+typescript = javascript {
+    reserved = words_of
+        (script_words
+            ⧺ " abstract declare enum implements interface keyof namespace private protected public type readonly override satisfies"),
+    kinds = words_of "any number boolean string symbol unknown never object",
+    shapers = words_of "class interface enum type"}
+
+python = tongue {
+    shape = Snaking,
+    remarks = ["#"],
+    blocks = [],
+    quotes = [long_mark "\"\"\"", long_mark "'''", line_mark, mark "'"],
+    prefixes = words_of "r b f u R B F U rb br fr rf Rb bR",
+    reserved = words_of
+        "as assert async await break class continue def del elif else except exec finally for from global if import lambda nonlocal pass raise return try while with yield match case",
+    loose = words_of "match case exec",
+    figures = words_of "True False None",
+    shapers = words_of "class",
+    namers = words_of "def",
+    titles = Titled True,
+    calls = Free}
+
+c = tongue {
+    sigils = "#",
+    quotes = [line_mark, mark "'"],
+    prefixes = words_of "L u8 u U",
+    reserved = words_of
+        "break case const continue default do else enum extern for if inline return sizeof static struct switch typedef union volatile while #define #elif #else #endif #if #ifdef #ifndef #include",
+    figures = words_of "true false",
+    kinds = words_of
+        "char int float double void unsigned signed long short bool size_t ssize_t ptrdiff_t intptr_t uintptr_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t",
+    shapers = words_of "struct union enum",
+    declares = Before}
+
+cpp = c {
+    quotes = [(raw "R\"(") {closes = ")\"", folds = True}, line_mark, mark "'"],
+    reserved = words_of
+        "break case const continue default do else enum extern for if inline return sizeof static struct switch typedef union volatile while #define #elif #else #endif #if #ifdef #ifndef #include catch class co_await co_return co_yield constexpr constinit consteval delete explicit final friend mutable namespace noexcept new override private protected public template throw try typename using concept requires virtual",
+    kinds = words_of
+        "char int float double void unsigned signed long short bool size_t ssize_t ptrdiff_t intptr_t uintptr_t int8_t int16_t int32_t int64_t uint8_t uint16_t uint32_t uint64_t auto",
+    shapers = words_of "struct union enum class typename"}
+
+csharp = tongue {
+    sigils = "#@",
+    quotes = [
+        long_mark "\"\"\"",
+        (raw "@\"") {closes = "\"", folds = True},
+        holed ((mark "$\"") {closes = "\""}) "{" "}",
+        line_mark,
+        mark "'"],
+    reserved = words_of
+        "add alias as base break case catch checked class continue default delegate do else enum event explicit extern finally for foreach global goto if implicit interface is lock namespace notnull operator params return remove sizeof stackalloc static struct switch throw try typeof unchecked using while new await in yield get set when out ref from where select record init with let unsafe public private protected internal readonly sealed abstract virtual override async partial volatile required file this var const fixed",
+    kinds = words_of
+        "bool byte sbyte char decimal double float int uint nint nuint long ulong object short ushort string void",
+    calls = Members,
+    shapers = words_of "class interface struct enum record",
+    declares = Before}
+
+java = tongue {
+    quotes = [long_mark "\"\"\"", line_mark, mark "'"],
+    sigils = "@",
+    reserved = words_of
+        "abstract assert break case catch class continue default do else enum extends final finally for if implements import instanceof interface native new package permits private protected public record return sealed static strictfp switch synchronized throw throws transient try volatile while yield",
+    kinds = words_of "boolean byte short int long char float double void",
+    deeds = words_of "super",
+    shapers = words_of "class interface enum record",
+    titles = Titled True,
+    titles_first = True,
+    declares = Before}
+
+go = tongue {
+    quotes = [line_mark, mark "'", (raw "`") {folds = True}],
+    reserved = words_of
+        "break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var",
+    figures = words_of "true false nil iota",
+    kinds = words_of
+        "bool byte rune string error int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 uintptr float32 float64 complex64 complex128 any",
+    shapers = words_of "type",
+    namers = words_of "",
+    calls = Silent,
+    declares = After}
+
+json = tongue {calls = Silent, shapers = words_of ""}
+
+lua = tongue {
+    remarks = ["--"],
+    blocks = [("--[[", "]]")],
+    quotes = [line_mark, mark "'", (raw "[[") {closes = "]]", folds = True}],
+    reserved = words_of
+        "return goto in local global do end while repeat until if elseif else then for function and not or break",
+    figures = words_of "true false nil",
+    kinds = words_of "{ }",
+    shapers = words_of "",
+    namers = words_of "function"}
+
+nix = tongue {
+    remarks = ["#"],
+    extra = "-'",
+    quotes = [holed (long_mark "\"") "${" "}", holed ((raw "''") {folds = True}) "${" "}"],
+    reserved = words_of "if then else let inherit in rec with assert or",
+    figures = words_of "",
+    deeds = words_of
+        "import map toString throw abort derivation fetchTarball removeAttrs baseNameOf dirOf isNull",
+    shapers = words_of "",
+    calls = Silent}
+
+php = tongue {
+    remarks = ["//", "#"],
+    sigils = "$",
+    quotes = [long_mark "\"", long_mark "'"],
+    reserved = words_of
+        "and as break case catch class clone const continue declare default do echo else elseif enddeclare endfor endforeach endif endswitch endwhile enum exit extends finally fn for foreach function global goto if implements include include_once instanceof insteadof interface match namespace new or print require require_once return switch throw trait try use while xor yield abstract final readonly static public private protected",
+    kinds = words_of "string int float bool array mixed iterable callable object void never self",
+    shapers = words_of "",
+    namers = words_of "function"}
+
+powershell = tongue {
+    shape = Shelled,
+    remarks = ["#"],
+    blocks = [("<#", "#>")],
+    extra = "-",
+    sigils = "$",
+    quotes = [
+        (raw "@\"") {closes = "\"@", folds = True},
+        (raw "@'") {closes = "'@", folds = True},
+        holed ((raw "\"") {folds = True}) "$(" ")",
+        (raw "'") {folds = True}],
+    reserved = words_of
+        "param dynamicparam begin process end if elseif else switch foreach for while do until function filter workflow break continue throw return exit trap try catch finally data inlinescript parallel sequence in",
+    figures = words_of "",
+    shapers = words_of "",
+    namers = words_of "function",
+    calls = Commands,
+    folds_case = True}
+
+bash = tongue {
+    shape = Shelled,
+    remarks = ["#"],
+    blocks = [],
+    extra = "-./:~%+,@*?",
+    sigils = "$",
+    quotes = [holed (long_mark "\"") "$(" ")", (raw "'") {folds = True}],
+    reserved = words_of
+        "case do done elif else esac export fi for function if in select then unset until while declare",
+    figures = words_of "",
+    loose = words_of "local declare readonly typeset",
+    shapers = words_of "",
+    namers = words_of "function",
+    calls = Commands,
+    heredocs = True}
+
+ruby = tongue {
+    shape = Rubied,
+    remarks = ["#"],
+    blocks = [],
+    extra = "?!",
+    sigils = "@$:",
+    quotes = [holed (long_mark "\"") "#{" "}", long_mark "'", mark "`"],
+    reserved = words_of
+        "alias and begin break case class def do else elsif end ensure for if in next or rescue retry return then unless until when while yield private protected public",
+    figures = words_of "true false nil __FILE__ __LINE__",
+    deeds = words_of "require require_relative attr_reader attr_accessor attr_writer puts raise",
+    shapers = words_of "class module",
+    namers = words_of "def",
+    titles = Titled True}
+
+swift = tongue {
+    shape = Noted,
+    sigils = "#@",
+    quotes = [opened (long_mark "\"\"\""), opened line_mark],
+    reserved = words_of
+        "func deinit enum struct class typealias async await unsafe import case for in while repeat continue break guard if switch fallthrough return protocol extension indirect nonisolated override convenience required some any weak unowned didSet willSet subscript let var throws where get set else as public private internal fileprivate open static final lazy mutating nonmutating inout do try throw catch default",
+    figures = words_of "true false nil",
+    kinds = words_of "init",
+    shapers = words_of "struct class enum protocol extension typealias",
+    namers = words_of "func",
+    titles = Titled False}
+
+zig = tongue {
+    blocks = [],
+    sigils = "@",
+    reserved = words_of
+        "asm defer errdefer test error const var struct union enum opaque async await suspend nosuspend resume fn and or orelse return if else switch for while break continue usingnamespace export try catch volatile allowzero noalias addrspace align callconv linksection pub inline noinline extern comptime packed threadlocal @import @cImport",
+    figures = words_of "true false null unreachable undefined",
+    kinds = words_of
+        "u8 i8 u16 i16 u32 i32 u64 i64 u128 i128 usize isize f16 f32 f64 f128 bool void type anyerror anyopaque noreturn comptime_int comptime_float c_int c_uint c_long c_char anyframe",
+    shapers = words_of "",
+    namers = words_of "fn"}
+
+toml = tongue {
+    shape = Keyed,
+    remarks = ["#"],
+    blocks = [],
+    extra = "-",
+    quotes = [long_mark "\"\"\"", (raw "'''") {folds = True}, line_mark, raw "'"],
+    figures = words_of "true false",
+    shapers = words_of "",
+    calls = Silent}
+
+sql = tongue {
+    shape = Queried,
+    remarks = ["--"],
+    quotes = [(raw "'") {folds = True}],
+    reserved = words_of
+        "materialized recursive temp temporary unlogged external parquet csv volatile case when then else select grant revoke privileges granted maintain from where index join primary delete create show unload insert merge distinct replace update into overwrite matched values value attribute set left right outer inner full order partition group with without within as having qualify pivot unpivot limit offset table tables key references foreign constraint force use include for if exists column columns cross lateral natural alter drop add view end is using between window no data type rename refresh to schema owner authorization all any some returning begin commit rollback transaction only like rlike similar over change modify after before range rows groups exclude current ties others row sort compute comment location cached analyze explain verbose truncate rewrite optimize vacuum cache language called conflict declare filter function input name precision restricted return returns separator stable support trigger admin connection cycle database encrypted increment logged none owned password reset role sequence start restart tablespace split until user session valid action definer invoker enable disable security policy permissive restrictive public extension version out inout variadic ordinality isolation level serializable repeatable read write committed uncommitted deferrable names zone immediate deferred constraints snapshot off follows precedes each instead of initially old new referencing statement execute procedure copy delimiter encoding escape not freeze header match program quote stdin extended main plain storage compression duplicate while in and or by on do union except intersect",
+    figures = words_of "true false",
+    kinds = words_of
+        "restrict unbounded unique cascade ignore respect nothing check option local cascaded wait nowait statistics maxvalue minvalue int integer null boolean binary varbinary image bit inet character smallserial serial bigserial smallint mediumint bigint tinyint decimal float double numeric real money char nchar varchar nvarchar varying text string uuid json jsonb xml bytea enum date datetime time timestamp timestamptz geometry geography interval",
+    shapers = words_of "from join into table update references on",
+    folds_case = True}
