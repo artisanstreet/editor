@@ -23,9 +23,9 @@ use client/state (State, Place, Menu, Message)
 use client/theme (Tones, sheet_shade, accent, toward, veiled, picking)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
 use element (
-    Element, Content, Mark, Paint, Look, Slide, Hidden, Role, Run, Entry, look, box, phrase,
-    inherited)
+    Element, Content, Mark, Paint, Look, Slide, Hidden, Run, Entry, look, box, phrase, inherited)
 use flex (Pack)
 use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame, even)
@@ -203,7 +203,7 @@ query_field : Tones × State × Colour → Element Message
       [])
       {
           key = Some "search",
-          role = TextField,
+          role = roles.TextField,
           lettering = words.label,
           content = Field (Entry {
               value = state.query,

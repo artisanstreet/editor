@@ -12,8 +12,9 @@ use client/state (State, Message, queue_here)
 use client/theme (Mode, Tones, black, picking, raised, veiled, white)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
 use element (
-    Element, Content, Entry, Look, Mark, Paint, Role, Slide, Stray, Stroke, Tall, inherited, look,
+    Element, Content, Entry, Look, Mark, Paint, Slide, Stray, Stroke, Tall, inherited, look,
     sliding, box, phrase)
 use flex (Pack)
 use geometry (Rect)
@@ -107,7 +108,7 @@ rewriting : Tones × Opened → Element Message
       [])
       {
           key = Some "rewriting",
-          role = TextField,
+          role = roles.TextField,
           wakes = Some 0,
           slides = Some sliding,
           left = Some (Tended Leave),

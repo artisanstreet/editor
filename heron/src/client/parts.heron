@@ -1,7 +1,8 @@
 gives full, none, column, filling, cover, at, blank, behind, same, pressing, growing, floating,
     below
 
-use element (Element, Content, Mark, Role, box)
+use element (Element, Content, Mark, box)
+use role as roles
 use geometry (Radii)
 use layout (Length, Sides, Flow, Frame, frame)
 
@@ -27,7 +28,7 @@ behind : ∀ M. (F64 × F64 → List Mark) → Element M
   marks ↦ (box (frame {pinned = Some cover}) []) {content = Canvas marks}
 
 pressing : ∀ M. Element M × M → Element M
-  element, message ↦ element {role = Button, pressed = Some message}
+  element, message ↦ element {role = roles.Button, pressed = Some message}
 
 same : F64 → Radii
   r ↦ Radii r r r r

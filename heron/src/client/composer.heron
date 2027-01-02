@@ -25,9 +25,10 @@ use client/state (
 use client/theme (Tones, raised, veiled, white, float_shade, picking)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
 use element (
-    Element, Content, Tall, Mark, Paint, Look, Entry, Role, Slide, Stroke, inherited, sliding, look,
-    box, phrase)
+    Element, Content, Tall, Mark, Paint, Look, Entry, Slide, Stroke, inherited, sliding, look, box,
+    phrase)
 use flex (Pack)
 use geometry (Rect, Radii, between)
 use layout (Length, Sides, Align, Frame, frame, even)
@@ -242,7 +243,7 @@ entry : Tones × State × Text → Element Message
       [])
       {
           key = Some "draft",
-          role = TextField,
+          role = roles.TextField,
           wakes = state.writing,
           struck = (stroke ↦ has_list
               ▷ (True ↦ picking_key stroke; False ↦ None)

@@ -23,7 +23,8 @@ use client/state (State, Message)
 use client/theme (Tones, Mode, field_shade, picking, raised, sheet_shade, veiled)
 use client/words as words
 use colour (Colour, in_bytes)
-use element (Element, Content, Mark, Paint, Look, Role, Entry, Slide, look, box, phrase)
+use role as roles
+use element (Element, Content, Mark, Paint, Look, Entry, Slide, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame, even)
@@ -100,7 +101,7 @@ field : Tones × MarketplaceState → Element Message
       [])
       {
           key = Some "marketplace search",
-          role = TextField,
+          role = roles.TextField,
           wakes = Some 0,
           lettering = words.label,
           content = Field (Entry {

@@ -16,8 +16,9 @@ use client/state (Message)
 use client/theme (Tones, raised, veiled, white, black, picking, rest_shade, sheet_shade)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
 use element (
-    Element, Content, Entry, Hidden, Look, Lettering, Mark, Paint, Halo, Role, Slide, Tall, Touch,
+    Element, Content, Entry, Hidden, Look, Lettering, Mark, Paint, Halo, Slide, Tall, Touch,
     inherited, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
@@ -228,7 +229,7 @@ switch : Tones × Text × Bool × Bool × Message → Element Message
                           halos = is_on ▷ (True ↦ rest t ⧺ press t; False ↦ rest t)})},
               behind (edging t 18.0)])
           message)
-          {key = Some key, role = Checkbox is_on, look = well t 18.0})
+          {key = Some key, role = roles.Checkbox is_on, look = well t 18.0})
 
 picker : Tones × Text × F64 × Text × Bool × Message × List (Element Message) → Element Message
   t, key, width, shown, is_open, message, lines ↦
@@ -448,7 +449,7 @@ typed : Tones × Text × Text × Text × Bool × Lettering × (Text → Message)
           [])
           {
               key = Some key,
-              role = TextField,
+              role = roles.TextField,
               lettering,
               slides = folds ▷ (True ↦ Some (Slide False (_ ↦ [])); False ↦ None),
               content = Field (Entry {

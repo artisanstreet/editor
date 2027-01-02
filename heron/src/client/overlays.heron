@@ -31,9 +31,9 @@ use client/talk/rich/notes (sized)
 use client/talk/paints (label_of, notations, tint_in, written_as)
 use client/words as words
 use colour (Colour, in_bytes)
+use role as roles
 use element (
-    Element, Content, Mark, Paint, Halo, Look, Touch, Role, Entry, Run, inherited, look, box,
-    phrase)
+    Element, Content, Mark, Paint, Halo, Look, Touch, Entry, Run, inherited, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
 use photo (Photo, Fit)
@@ -337,7 +337,7 @@ name_card : Tones × Naming → Element Message
           [behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])])
           {
               key = Some ("name of " ⧺ naming.thread),
-              role = TextField,
+              role = roles.TextField,
               wakes = Some 0,
               lettering = words.label,
               look = (_ ↦ look {

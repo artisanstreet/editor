@@ -56,14 +56,17 @@ use session (refreshed, nearing)
 use session as session
 use geometry (Point)
 use editing (Edit)
+use access as access
+use access (type Sign)
+use mac/signs (signs)
 use stage
 use std/data/bytes (lossy_text)
 use std/data/list (find_first, flat_map, drop, range)
 use std/data/map (put, values)
 use std/format/json (Json)
-use std/number/float (read_float)
+use std/number/float (read_float, show_float)
 use std/number/integer (whole)
-use std/text/text (split, split_once)
+use std/text/text (split, split_once, repeat)
 use text/typesetter (Source)
 
 ports Rehearsing = Staging, Connecting, read_bytes, write_bytes, print, now, sleep
@@ -186,23 +189,95 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     ! live {room = Room width height 1.0}
   desk, ("files", folder), live ⇒
     (state, errands) = step live.state (Heard (Learned "" Expected))
-    state ← each_file desk folder errands state
+    state            ← each_file desk folder errands state
     ! live {state}
-  desk, ("drop", path), live   ⇒ ⇒ with_step desk live (Enclosing [AtPath path])
-  desk, ("draw", place), live  ⇒
+  desk, ("drop", path), live  ⇒ ⇒ with_step desk live (Enclosing [AtPath path])
+  desk, ("signs", _), live    ⇒
+    (stage, kept)        ← open_stage desk.sources
+    (stage, _, drawn, _) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes []
+    ← close_stage stage
+    found                = signs live drawn
+    ← (join (map found (sign ↦ sign_line found sign)) "\n" ⧺ "\n") @ print
+    ! live
+  desk, ("draw", place), live ⇒
     ← drawn desk.sources live place
     ! live
   desk, step, live ⇒
     state ← performed desk step live.state
     ! live {state}
 
+sign_line : List Sign × Sign → Text
+  all, sign ↦ join
+      [
+          repeat "  " (depth_of all sign.parent 0),
+          kind_name sign.kind,
+          " \"",
+          sign.label,
+          "\"",
+          sign.value ▷ ("" ↦ ""; value ↦ " = " ⧺ value),
+          noted sign.pressable " press",
+          noted sign.focused " focused",
+          noted (¬ sign.enabled) " disabled",
+          noted sign.on " on",
+          noted (sign.selected = Some True) " selected",
+          noted sign.has_menu " menu",
+          noted (¬ sign.seen) " unseen",
+          sign.expanded ▷ (Some True ↦ " open"; Some False ↦ " shut"; None ↦ ""),
+          sign.place ▷ ((x, y, width, height) ↦
+              " @" ⧺ join (map [x, y, width, height] (n ↦ show_float (floor n))) ",")]
+      ""
+
+noted : Bool × Text → Text
+  True, word  ↦ word
+  False, _    ↦ ""
+
+depth_of : List Sign × ℤ × ℤ → ℤ
+  trust finishes
+  _, 0, depth         ↦ depth
+  all, parent, depth  ↦ drop all (parent - 1) ▷ (
+      sign ∷ _ ↦ depth_of all sign.parent (depth + 1);
+      []       ↦ depth)
+
+kind_name : access.Kind → Text
+  kind ↦ kind ▷ (
+      access.Group      ↦ "group";
+      access.Words      ↦ "words";
+      access.Button     ↦ "button";
+      access.Checkbox   ↦ "checkbox";
+      access.Switch     ↦ "switch";
+      access.Radio      ↦ "radio";
+      access.RadioGroup ↦ "radio group";
+      access.Tab        ↦ "tab";
+      access.TabList    ↦ "tab list";
+      access.Field      ↦ "field";
+      access.Area       ↦ "area";
+      access.Link       ↦ "link";
+      access.Heading _  ↦ "heading";
+      access.Listing    ↦ "list";
+      access.Item       ↦ "item";
+      access.ListBox    ↦ "list box";
+      access.Option     ↦ "option";
+      access.Menu       ↦ "menu";
+      access.MenuItem   ↦ "menu item";
+      access.Choice     ↦ "choice";
+      access.Dialog     ↦ "dialog";
+      access.Picture    ↦ "picture";
+      access.Slider     ↦ "slider";
+      access.Progress   ↦ "progress";
+      access.Scroller   ↦ "scroller";
+      access.Divider    ↦ "divider";
+      access.Table      ↦ "table";
+      access.Record     ↦ "row";
+      access.Cell       ↦ "cell")
+
 each_file : Post × Text × List Errand × State → Task State ✗ Text needs Rehearsing
-  _, _, [], state                             ⇒ ! state
-  desk, folder, Develop key ∷ rest, state     ⇒
+  _, _, [], state                          ⇒ ! state
+  desk, folder, Develop key ∷ rest, state  ⇒
     content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
     state   ← stepped desk state (Heard (Developed key (shot_in key content)))
     ⇒ each_file desk folder rest state
-  desk, folder, _ ∷ rest, state               ⇒ ⇒ each_file desk folder rest state
+  desk, folder, _ ∷ rest, state ⇒ ⇒ each_file desk folder rest state
 
 path_in : Text → Text
   key ↦ split_once key "path=" ▷ (
@@ -288,8 +363,8 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
     zone ← "/etc/localtime" @ read_bytes ▷ (✗ _ ✗ "no time zone")
     ⇒ stepped desk state
         (Paged (ToUsage (usage.Counted (zone_from_bytes zone ▷ (✗ _ ↦ utc)) (buckets_from rows))))
-  desk, ("uncounted", why), state    ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
-  desk, ("refreshed", why), state    ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
+  desk, ("uncounted", why), state  ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
+  desk, ("refreshed", why), state  ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
       state.pages.usage.refreshing state
   desk, ("equip", place), state    ⇒
     found ← kept_file place
@@ -297,11 +372,11 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
         (Heard
             (Equipped
                 (Tools state.equipping
-        (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
-        (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
-  desk, ("fold", _), state         ⇒ ⇒ stepped desk state (Folding Toggled)
-  desk, ("seek", _), state         ⇒ ⇒ stepped desk state (Folding (Seeking True))
-  desk, ("summon", _), state       ⇒ ⇒ stepped desk state Summoned
+                    (skills_from (items_at found "skills" ▷ (Some all ↦ all; None ↦ [])))
+                    (commands_from (items_at found "commands" ▷ (Some all ↦ all; None ↦ []))))))
+  desk, ("fold", _), state           ⇒ ⇒ stepped desk state (Folding Toggled)
+  desk, ("seek", _), state           ⇒ ⇒ stepped desk state (Folding (Seeking True))
+  desk, ("summon", _), state         ⇒ ⇒ stepped desk state Summoned
   desk, ("open", title), state       ⇒ ⇒ opening desk title state
   desk, ("type", text), state        ⇒ ⇒ stepped desk state (Wrote text)
   desk, ("unfold", turn), state      ⇒ ⇒ stepped desk state (Unfolded turn True)
