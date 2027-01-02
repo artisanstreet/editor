@@ -7,13 +7,25 @@ use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
 use std/format/json (Json)
 use client/state (State, Menu, Message, first, step)
-use session (Program, Stroke, SystemAsk)
+use json (text_at)
+use session (Program, Chrome, program, Stroke, SystemAsk)
 
 ports Connecting = Joining, Couriering, Keeping
 
-editor : Program State Message Errand = Program "Artisan Editor" 1518.0 900.0 first view step struck
-    service (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None))
-    (is_dark ↦ Some (Shaded is_dark))
+editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0) first view step) {
+    smallest = (720.0, 480.0),
+    chrome = Seamless 32.0,
+    tone = tone_of,
+    struck,
+    service,
+    picked = (paths ↦ paths ▷ (path ∷ _ ↦ Some (Founded path); [] ↦ None)),
+    shaded = (is_dark ↦ Some (Shaded is_dark))}
+
+tone_of : State → Maybe Bool
+  state ↦ text_at state.preferences "theme" ▷ (
+      Some "light" ↦ Some False;
+      Some "dark"  ↦ Some True;
+      _            ↦ None)
 
 service : Errand → Maybe SystemAsk
   PickProject  ↦ Some PickFolder

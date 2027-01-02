@@ -23,7 +23,7 @@ use geometry (Point)
 use editing (Edit)
 use stage
 use std/data/bytes (lossy_text)
-use std/data/list (find_first, drop)
+use std/data/list (find_first, drop, range)
 use std/data/map (values)
 use std/format/json (Json)
 use std/number/float (read_float)
@@ -65,8 +65,12 @@ played : Post × List Text × session.Live State → Task (session.Live State) �
 handled : Post × (Text × Text) × session.Live State → Task (session.Live State) ✗ Text
     needs Rehearsing
   desk, ("wheel", down), live ⇒
-    ⇒ touched desk [session.Wheeled (760.0, 400.0) (0.0, 0.0 - amount down)] live
-  desk, ("click", at), live ⇒
+    ⇒ touched desk [session.Wheeled (760.0, 400.0) (0.0, amount down)] live
+  desk, ("notch", lines), live  ⇒ ⇒ touched desk
+      (session.Notched (760.0, 400.0) (0.0, amount lines)
+          ∷ map (range 0 40) (n ↦ session.Beaten (float n / 60.0)))
+      live
+  desk, ("click", at), live     ⇒
     ⇒ touched desk
         [
             session.PointerMoved (spot at) False,

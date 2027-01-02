@@ -27,12 +27,16 @@ use vector/drawing (Inking)
 
 view : State → Element Message
   state ↦ (box (frame {width = full, height = full})
-      ([rail t state, page t state] ⧺ overlays t state))
+      ([strip, rail t state, page t state] ⧺ overlays t state))
       {
           pressed = state.menu ▷ (Shut ↦ None; _ ↦ Some Dismissed),
           lettering = words.plain t.text,
           look = (_ ↦ look {fill = Some (raised t t.frame 0.55)})}
       where t = tones (mode_here state)
+
+strip : Element Message = (box
+    (frame {pinned = Some (Sides none none none Auto), height = Pixels 48.0}) [])
+    {grips = True}
 
 page : Tones × State → Element Message
   t, state ↦ thread_here state ▷ (
