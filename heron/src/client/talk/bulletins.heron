@@ -1,5 +1,5 @@
 gives Bulletin ⊎, Tint ⊎, Sign ⊎, Recovery ⊎, Ailment ⊎, Remedy ⊎, Piece ⊎, diagnosed, notified,
-    compaction_failed, moment
+    moment
 
 use api/engine (EngineId, display_name)
 use content (Content, inline_text)
@@ -188,9 +188,6 @@ amount : ℤ → Text
       0      ↦ "Less than 0.1 GiB";
       tenths ↦
           decimal (tenths / 10) ⧺ (tenths mod 10 ▷ (0 ↦ ""; part ↦ "." ⧺ decimal part)) ⧺ " GiB")
-
-compaction_failed : Bulletin = told "The conversation couldn’t be summarized"
-    "There may be less room for new messages in this conversation." Warning
 
 test amount from "Rust's SystemNotice::from_notice, which rounds to tenths of a GiB"
   0           ↦ "Less than 0.1 GiB"

@@ -1,4 +1,4 @@
-gives Row ⊎, Block ⊎, Fold ⊎, Origin ⊎, rows_of, missing_work, opens_turn, elapsed
+gives Row ⊎, Block ⊎, Tidying ⊎, Fold ⊎, Origin ⊎, rows_of, missing_work, opens_turn, elapsed
 
 use activity (Category, chain_member, category)
 use api/engine (EngineId)
@@ -6,12 +6,14 @@ use api/page (WorkSpan)
 use api/thread (Run, Continuation, StoredItem, Thread, is_live)
 use api/thread as api
 use client/forge/book (Page, Inside, page_rows, live_text, thought_key, status_key)
-use client/talk/bulletins (Bulletin, Recovery, Ailment, notified, compaction_failed)
+use client/talk/bulletins (Bulletin, Recovery, Ailment, notified)
 use client/talk/requests (Permit, Exchange, permit_of, exchanges_of)
 use client/talk/deeds (Deed, deeds_in, told_deeds, shared_kind, doing)
 use content (Content, inline_text)
 use item as said
-use item (Tool, Direction, ImageSource, Kind, Status, Phase, NoticeKind, Sender, ServerOrigin)
+use item (
+    ModelSwitch, Tool, Direction, ImageSource, Kind, Status, Phase, NoticeKind, Sender,
+    ServerOrigin)
 use std/data/list (any, find_first, last, sorted_by)
 use std/data/map (Map, empty, find, has, put, values)
 use std/text/text (starts_with)
@@ -29,11 +31,12 @@ Block  = Prompted {text : Text, pictures : List Text, origin : Origin}
        ⊎ Noticed Bulletin
        ⊎ PictureLost
        ⊎ Remarked Text
-       ⊎ Tidied Bool
-       ⊎ Waiting Text
+       ⊎ Tidied {standing : Tidying, switch : Maybe ModelSwitch}
+       ⊎ Waiting {words : Text, is_thought : Bool}
        ⊎ Approving Permit
        ⊎ Discussed (List Exchange)
 
+Tidying = Underway ⊎ Summarized ⊎ Abandoned
 Stage   = Unsure
         ⊎ Thinking
         ⊎ Working
@@ -108,8 +111,8 @@ is_sealed : said.Subagent × Text → Bool
 
 outcome_of : StoredItem × List StoredItem → List Placed
   item, items ↦ (item.status, item.kind) ▷ (
-      (Running, _)     ↦
-          [Placed None (Waiting (doing items ▷ (Some words ↦ words; None ↦ "Thinking"))) "status"];
+      (Running, _)     ↦ [Placed None
+          (Waiting (doing items ▷ (Some words ↦ words; None ↦ "Thinking")) False) "status"];
       (_, Agent found) ↦ found.result ▷ (
           Some result ↦ [Placed None (Replied (shown result)) "result of the agent"];
           None        ↦ []);
@@ -328,12 +331,15 @@ plain_block : Setting × Maybe Text × StoredItem → Maybe Block
           False ↦ notified (engine_of setting turn) kind text ▷ (
               Some bulletin ↦ Some (Noticed bulletin);
               None          ↦ None));
-      Compaction {switch = _}              ↦ (turn, item.status) ▷ (
-          (Some _, Done)    ↦ None;
-          (Some _, Running) ↦ None;
-          (_, Failed)       ↦ Some (Noticed compaction_failed);
-          _                 ↦ Some (Tidied False));
+      Compaction {switch}                  ↦ turn = None ∨ item.status = Failed ▷ (
+          True  ↦ Some (Tidied (tidying_of item.status) switch);
+          False ↦ None);
       _ ↦ None)
+
+tidying_of : Status → Tidying
+  Running  ↦ Underway
+  Done     ↦ Summarized
+  _        ↦ Abandoned
 
 recovery_of : Setting × StoredItem → Maybe Recovery
   setting, item ↦ item.run_id ▷ (
@@ -370,7 +376,7 @@ inner_block : StoredItem → Maybe Block
       Message text _                   ↦ Some (Replied (shown text));
       Plan {proposal = Some text}      ↦ Some (Replied (shown text));
       Problem _ message _              ↦ Some (Remarked (shown message));
-      Compaction {switch = _}          ↦ Some (Tidied (item.status = Running));
+      Compaction {switch}              ↦ Some (Tidied (tidying_of item.status) switch);
       UserMessage {text, images, is_steer, sender} ↦
           Some (Prompted (shown text) images (Origin sender is_steer));
       Image {blob, source = FromReply} ↦ Some (Pictured blob);
@@ -443,22 +449,25 @@ ended : Setting × Page × List Run × Pass → Pass
           Some turn ↦ is_moving turn.stage ▷ (
               False ↦ pass;
               True  ↦ status_of page run turn ▷ (
-                  Some words ↦ placed_by setting (headed_by setting pass (Some turn.id))
-                      (Some turn.id) "status" (Waiting words);
-                  None       ↦ headed_by setting pass (Some turn.id)))))
+                  Some (words, is_thought) ↦ placed_by setting
+                      (headed_by setting pass (Some turn.id)) (Some turn.id) "status"
+                      (Waiting words is_thought);
+                  None                     ↦ headed_by setting pass (Some turn.id)))))
 
-status_of : Page × Run × Turn → Maybe Text
+status_of : Page × Run × Turn → Maybe (Text × Bool)
   page, run, turn ↦ turn.stage ▷ (
-      Thinking       ↦
-          Some (live_or page (thought_key run.id) (live_or page (status_key run.id) "Thinking"));
-      Replying       ↦ Some (live_or page (status_key run.id) "Thinking");
-      Working        ↦ Some (live_or page (status_key run.id) (turn.now_doing ▷ (
+      Thinking       ↦ live_or page (thought_key run.id) "" ▷ (
+          ""      ↦ plainly (live_or page (status_key run.id) "Thinking");
+          thought ↦ Some (thought, True));
+      Replying       ↦ plainly (live_or page (status_key run.id) "Thinking");
+      Working        ↦ plainly (live_or page (status_key run.id) (turn.now_doing ▷ (
           Some words ↦ words;
           None       ↦ "Working")));
-      WaitingOnYou   ↦ Some (live_or page (status_key run.id) "Waiting for you");
-      CheckingSafety ↦ Some "Checking the reply for safety";
-      InBackground   ↦ Some (live_or page (status_key run.id) "Waiting on background work");
+      WaitingOnYou   ↦ plainly (live_or page (status_key run.id) "Waiting for you");
+      CheckingSafety ↦ plainly "Checking the reply for safety";
+      InBackground   ↦ plainly (live_or page (status_key run.id) "Waiting on background work");
       _              ↦ None)
+      where plainly = (words ↦ Some (words, False))
 
 live_or : Page × Text × Text → Text
   page, key, other ↦ find page.live key ▷ (
@@ -476,13 +485,13 @@ spaced_after : Placed × List Placed → List Row
 
 gap : Placed × Placed → F64
   before, next ↦ (before.block, next.block) ▷ (
-      (Headed _ _ _, Waiting _) ↦ 12.0;
-      (_, Waiting _)            ↦ 32.0;
-      (Headed _ _ _, Acted _ _) ↦ 8.0;
-      (Headed _ _ _, Replied _) ↦ 8.0;
-      (_, Prompted _ _ _)       ↦ is_within ▷ (True ↦ 24.0; False ↦ 32.0);
-      (Prompted _ _ _, _)       ↦ 24.0;
-      _                         ↦ before.turn ≠ None ∧ next.turn ≠ None ∧ ¬ is_within ▷ (
+      (Headed _ _ _, Waiting _ _) ↦ 12.0;
+      (_, Waiting _ _)            ↦ 32.0;
+      (Headed _ _ _, Acted _ _)   ↦ 8.0;
+      (Headed _ _ _, Replied _)   ↦ 8.0;
+      (_, Prompted _ _ _)         ↦ is_within ▷ (True ↦ 24.0; False ↦ 32.0);
+      (Prompted _ _ _, _)         ↦ 24.0;
+      _                           ↦ before.turn ≠ None ∧ next.turn ≠ None ∧ ¬ is_within ▷ (
           True  ↦ 32.0;
           False ↦ 24.0))
       where is_within = before.turn ≠ None ∧ before.turn = next.turn

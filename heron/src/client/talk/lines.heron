@@ -14,6 +14,8 @@ use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (bubble, edged, rounded)
 use client/state (State, Message)
 use client/talk/pictures (attached, pictured)
+use client/talk/thought (thought_runs)
+use client/talk/tidying (tidying)
 use client/talk/prose (prose, sent_prose)
 use client/talk/requests (Permit, Exchange)
 use client/talk/turns (Row, Block, Fold, Origin)
@@ -24,7 +26,7 @@ use std/time/zone (Zone)
 use client/theme (Tones, raised)
 use client/words as words
 use colour (Colour)
-use element (Element, Mark, Paint, Lettering, look, box, phrase)
+use element (Content, Element, Mark, Paint, Lettering, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
 use item (Decision, Sender)
@@ -52,8 +54,8 @@ is_fresh : State × Text → Bool
 enters : Block → Bool
   Prompted _ _ _  ↦ False
   Headed _ _ _    ↦ False
-  Tidied _        ↦ False
-  Waiting _       ↦ False
+  Tidied _ _      ↦ False
+  Waiting _ _     ↦ False
   _               ↦ True
 
 block : Tones × State × Row → Element Message
@@ -69,9 +71,12 @@ block : Tones × State × Row → Element Message
       PictureLost                   ↦ lost_picture t;
       Remarked text                 ↦
           marked t icons.info_circle text (words.within words.label t.muted);
-      Tidied is_ongoing             ↦ tidied t is_ongoing;
-      Waiting words                 ↦
-          gleaming t ((phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing});
+      Tidied standing switch        ↦ tidying t state (is_fresh state key) standing switch;
+      Waiting words is_thought      ↦ gleaming t (is_thought ▷ (
+          True  ↦ (box growing []) {
+              lettering = (muted t) {flowing = Some Trimmed},
+              content = Phrase (thought_runs t words)};
+          False ↦ (phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing}));
       Approving permit              ↦ permission t (find state.deliveries permit.item) permit;
       Discussed exchanges           ↦ discussion t exchanges)
 
@@ -198,12 +203,6 @@ picture : Maybe Category → Drawing
       OtherTool    ↦ icons.tool;
       GoalChange _ ↦ icons.target_arrow)
 
-tidied : Tones × Bool → Element Message
-  t, is_ongoing ↦ box (frame {width = full, align = Centred, gap = Pixels 14.0}) [
-      rule t,
-      phrase (is_ongoing ▷ (True ↦ "Compacting"; False ↦ "Compacted")) (muted t),
-      rule t]
-
 permission : Tones × Maybe Delivery × Permit → Element Message
   t, delivery, permit ↦ box
       (spaced (column {width = full, padding = even 24.0, align = Centred}) 12.0)
@@ -235,6 +234,3 @@ discussion : Tones × List Exchange → Element Message
                   ⧺ [phrase exchange.reply (words.within words.prose (exchange.is_skipped ▷ (
                       True  ↦ t.muted;
                       False ↦ t.text)))])))
-
-rule : Tones → Element Message
-  t ↦ (box (growing {height = Pixels 1.0}) []) {look = (_ ↦ look {fill = Some (Solid t.line)})}
