@@ -7,7 +7,9 @@ use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
 use std/format/json (Json)
-use client/state (State, Menu, Message, first, step)
+use client/pages/pages as pages
+use client/pages/pages (Page)
+use client/state (State, Place, Menu, Message, first, step)
 use json (text_at)
 use session (Program, Chrome, program, Stroke, SystemAsk)
 
@@ -36,7 +38,14 @@ service : Errand → Maybe SystemAsk
 
 struck : State × Stroke → Maybe Message
   state, stroke  ↦ Some Dismissed   when stroke.key = "escape" ∧ is_covered state
-  _, _           ↦ None
+  state, stroke  ↦ state.place ▷ (Visiting page ↦ struck_on state page stroke; _ ↦ None)
+
+struck_on : State × Page × Stroke → Maybe Message
+  state, page, stroke ↦ is_covered state ▷ (
+      True  ↦ None;
+      False ↦ pages.struck state.pages page stroke.key ▷ (
+          Some message ↦ Some (Paged message);
+          None         ↦ None))
 
 is_covered : State → Bool
   state ↦ (state.menu, state.naming, state.settings) ▷ ((Shut, None, False) ↦ False; _ ↦ True)

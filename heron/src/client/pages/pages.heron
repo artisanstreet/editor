@@ -1,4 +1,5 @@
-gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, step
+gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, step, stirred, renewed,
+    struck
 
 use client/forge/book (Book)
 use client/pages/usage/state as usage
@@ -49,3 +50,15 @@ step : Pages × Book × ℤ × PageMessage → Pages × List PageErrand
           (pages {marketplace}, map errands (errand ↦ ForMarketplace errand)))
   pages, book, now, ToSettings message     ↦ settings.step pages.settings book now message
       ▷ ((settings, errands) ↦ (pages {settings}, map errands (errand ↦ ForSettings errand)))
+
+stirred : Pages × Book × ℤ × Text → Pages × List PageErrand
+  pages, book, now, key ↦ step pages book now (ToMarketplace (marketplace.Stirred key))
+
+renewed : Pages × Book × ℤ → Pages × List PageErrand
+  pages, book, now ↦ step pages book now (ToMarketplace marketplace.Reloaded)
+
+struck : Pages × Page × Text → Maybe PageMessage
+  pages, Marketplace, key  ↦ marketplace.struck pages.marketplace key ▷ (
+      Some message ↦ Some (ToMarketplace message);
+      None         ↦ None)
+  _, _, _                  ↦ None

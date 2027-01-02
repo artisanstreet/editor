@@ -1,0 +1,73 @@
+gives band
+
+use client/menus (seams)
+use client/parts (behind, column, cover, full, none, same)
+use client/state (Message)
+use client/theme (Tones, Mode, glass, glint_ends, rim_ends, toward, veiled)
+use colour (Colour)
+use element (Element, Mark, Paint, Halo, Look, look, box)
+use geometry (Radii)
+use layout (Length, Sides, Frame, frame, even)
+use vector/drawing (Inking)
+use vector/path (Command)
+use vector/stroke (Pen, Cap, Join)
+
+corner = 18.4
+
+band : Tones × Bool × Bool × Bool × List (Element Message) → Element Message
+  t, is_first, is_last, is_selected, children ↦
+      (box
+          (column {
+              width = full,
+              shrink = 0.0,
+              padding = Sides (Pixels 8.0) (end is_first) (Pixels 8.0) (end is_last)})
+          ((is_first ▷ (True ↦ []; False ↦ [rule t]))
+              ⧺ [
+                  (box (column {width = full, shrink = 0.0, padding = even 12.0}) children) {
+                      look = (_ ↦ is_selected ▷ (True ↦ lit t; False ↦ look))},
+                  behind (wide, tall ↦ outline t is_first is_last wide tall)]))
+          {look = (_ ↦ look {fill = Some (Solid t.sheet), radii = Radii top top low low})}
+      where end = (is_end ↦ is_end ▷ (True ↦ Pixels 8.0; False ↦ none)),
+            top = is_first ▷ (True ↦ corner; False ↦ 0.0),
+            low = is_last ▷ (True ↦ corner; False ↦ 0.0)
+
+rule : Tones → Element Message
+  t ↦ box
+      (column {
+          shrink = 0.0,
+          margin = Sides (Pixels (-6.0)) (Pixels 4.0) (Pixels (-6.0)) (Pixels 4.0)})
+      [seams t]
+
+lit : Tones → Look
+  t ↦ look {
+      fill = Some (glass (veiled t.text top) (veiled t.text low)),
+      radii = same 10.4,
+      halos = [Halo (0.0, 0.0) 0.0 0.5 (veiled t.text edge) True]}
+      where (top, low, edge) = t.mode ▷ (Dark ↦ (0.09, 0.03, 0.07); Light ↦ (0.02, 0.06, 0.05))
+
+outline : Tones × Bool × Bool × F64 × F64 → List Mark
+  t, is_first, is_last, width, height ↦ [
+      Traced (traced is_first is_last width height 0.5) hairline (along (rim_ends t)),
+      Traced (traced is_first is_last width height 1.5) hairline (along (glint_ends t))]
+      where hairline = Drawn (Pen 1.0 Butt Round),
+            from     = is_first ▷ (True ↦ 0.0; False ↦ 0.5),
+            until    = is_last ▷ (True ↦ 1.0; False ↦ 0.5),
+            along    = ((top, low) ↦ glass (toward top low from) (toward top low until))
+
+traced : Bool × Bool × F64 × F64 × F64 → List Command
+  is_first, is_last, width, height, inset ↦ [Move (inset, start)]
+      ⧺ (is_first ▷ (
+          True  ↦ [
+              Line (inset, inset + r),
+              round (inset + r, inset),
+              Line (far - r, inset),
+              round (far, inset + r)];
+          False ↦ [Line (inset, 0.0), Move (far, 0.0)])) ⧺ [Line (far, start)]
+      ⧺ (is_last ▷ (
+          True  ↦ [round (far - r, low), Line (inset + r, low), round (inset, start)];
+          False ↦ []))
+      where r     = corner - inset,
+            far   = width - inset,
+            low   = height - inset,
+            start = is_last ▷ (True ↦ low - r; False ↦ height),
+            round = (to ↦ Arc (r, r) 0.0 False True to)

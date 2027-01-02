@@ -6,9 +6,10 @@ use client/pages/usage/errands as usage
 use client/pages/computers/errands as computers
 use client/pages/computers/errands (Visiting)
 use client/pages/marketplace/errands as marketplace
+use client/pages/marketplace/errands (Shopping)
 use client/pages/settings/errands as settings
 
-ports Turning = Linking, Visiting
+ports Turning = Linking, Visiting, Shopping
 
 page_fetched : Text × Link × PageErrand → Task (List PageMessage) needs Turning
   _, link, ForUsage errand ⇒
@@ -17,8 +18,8 @@ page_fetched : Text × Link × PageErrand → Task (List PageMessage) needs Turn
   folder, _, ForComputers errand ⇒
     found ← computers.fetched folder errand
     ! map found (message ↦ ToComputers message)
-  _, link, ForMarketplace errand ⇒
-    found ← marketplace.fetched link errand
+  folder, link, ForMarketplace errand ⇒
+    found ← marketplace.fetched folder link errand
     ! map found (message ↦ ToMarketplace message)
   _, link, ForSettings errand ⇒
     found ← settings.fetched link errand

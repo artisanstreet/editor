@@ -1,0 +1,42 @@
+gives is_allowed, allowing
+
+use json (at, is_object, with_member)
+use std/format/json (Json)
+
+is_allowed : Json → Bool
+  account ↦ at account "local" ▷ (
+      Null ↦ has_profile;
+      own  ↦ at own "active" ▷ (
+          Null   ↦ has_profile ∨ agreed (at own "upgrading");
+          active ↦ agreed active))
+      where has_profile = is_object (at account "profile")
+
+agreed : Json → Bool
+  own ↦ at own "marketplace" = Flag True
+
+allowing : Json → Json
+  account ↦ with_member account "local" (Obj [("active", Obj [("marketplace", Flag True)])])
+
+profile = ("profile", Obj [("email", Str "a@b.c")])
+
+standing : Text × Bool → (Text × Json)
+  name, is_agreed ↦ ("local", Obj [(name, Obj [("marketplace", Flag is_agreed)])])
+
+allows : List (Text × Json) → Bool
+  members ↦ is_allowed (Obj members)
+
+test allows from "editor-core src/core/account/local.rs"
+  []  ↦ False
+  [profile]                              ↦ True
+  [("local", Str "setting_up")]          ↦ False
+  [standing "active" True]               ↦ True
+  [standing "active" False]              ↦ False
+  [standing "upgrading" True]            ↦ True
+  [standing "upgrading" False, profile]  ↦ True
+
+allows_after : List (Text × Json) → Bool
+  members ↦ is_allowed (allowing (Obj members))
+
+test allows_after from "editor-core src/core/account/local.rs"
+  []                         ↦ True
+  [standing "active" False]  ↦ True

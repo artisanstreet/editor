@@ -1,7 +1,69 @@
-gives fetched
+gives Shopping, fetched
 
-use client/forge/link (Link, Linking)
-use client/pages/marketplace/state (MarketplaceErrand, MarketplaceMessage)
+use api/skill (CatalogSkill)
+use client/forge/link (Link, Linking, asked, sent)
+use client/forge/places (Noting, file_changed, file_read)
+use client/pages/marketplace/access (allowing, is_allowed)
+use client/pages/marketplace/catalog (Listing, catalog_from, listings_from)
+use client/pages/marketplace/state (MarketplaceErrand, MarketplaceMessage, Act, Deed)
+use std/format/json (Json)
+use std/protocol/url (query_text)
+use wire
 
-fetched : Link × MarketplaceErrand → Task (List MarketplaceMessage) needs Linking
-  _, _ ⇒ ! []
+ports Shopping = Linking, Noting, sleep
+
+search_pause = 250
+
+fetched : Text × Link × MarketplaceErrand → Task (List MarketplaceMessage) needs Shopping
+  folder, _, ReadAccess        ⇒ ⇒ file_read (account_in folder) ▷ (
+      account ⇒ answer [Admitted (is_allowed account)];
+      ✗ why   ⇒ answer [Unadmitted why])
+  folder, _, Allow             ⇒ ⇒ file_changed (account_in folder) allowing ▷ (
+      account ⇒ answer [Admitted (is_allowed account)];
+      ✗ why   ⇒ answer [Unadmitted why])
+  _, link, ReadCatalog ticket  ⇒ ⇒ skills_in link "GET" "/skills/catalog" (Obj []) ▷ (
+      skills ⇒ answer [Listed ticket skills];
+      ✗ why  ⇒ answer [Unlisted ticket why])
+  _, link, ReadPrompt ticket   ⇒ ⇒ asked link "/prompt" ▷ (
+      prompt ⇒ answer [Prompted ticket prompt];
+      ✗ why  ⇒ answer [Unprompted ticket why])
+  _, link, Seek search query   ⇒
+    ← search_pause @ sleep
+    ⇒ sought link query ▷ (
+        listings ⇒ answer [Matched search listings];
+        ✗ why    ⇒ answer [Unmatched search why])
+  _, link, Perform ticket act ⇒
+    (path, body) = request act
+    ⇒ skills_in link "POST" path body ▷ (
+        skills ⇒ answer [Performed ticket skills];
+        ✗ why  ⇒ answer [Unperformed ticket why])
+
+account_in : Text → Text
+  folder ↦ folder ⧺ "/account.json"
+
+request : Act → Text × Json
+  Install id      ↦ ("/marketplace/install", Obj [("id", Str id)])
+  Change id deed  ↦ ("/skills/" ⧺ id ⧺ "/" ⧺ deed_name deed, Obj [])
+
+deed_name : Deed → Text
+  Enable   ↦ "enable"
+  Disable  ↦ "disable"
+  Adopt    ↦ "adopt"
+  Discard  ↦ "discard"
+
+skills_in : Link × Text × Text × Json → Task (List CatalogSkill) ✗ Text needs Linking
+  link, method, path, body ⇒
+    value ← called link method path body
+    ! catalog_from value ▷ (✗ Unfit at why ✗ unreadable at why)
+
+called : Link × Text × Text × Json → Task Json ✗ Text needs Linking
+  link, "GET", path, _      ⇒ ⇒ asked link path
+  link, method, path, body  ⇒ ⇒ sent link method path body
+
+sought : Link × Text → Task (List Listing) ✗ Text needs Linking
+  link, query ⇒
+    value ← asked link ("/marketplace/search?" ⧺ query_text [("q", query)])
+    ! listings_from value ▷ (✗ Unfit at why ✗ unreadable at why)
+
+unreadable : List Text × Text → Text
+  at, why ↦ "the Forge sent something this Editor cannot read: " ⧺ why ⧺ " at " ⧺ join at "."

@@ -338,7 +338,7 @@ told : State × News → State × List Errand
   state, TurnedDown item why         ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
-  state, Loaded _                    ↦ (state {trouble = None, reaching = False}, [])
+  state, Loaded _                    ↦ renewed (state {trouble = None, reaching = False})
   state, Rejoined                    ↦ (state {trouble = None, reaching = False}, [])
   state, Parted _                    ↦
       (state {trouble = Some "We can't reach Artisan on this Mac. We'll keep trying."}, [])
@@ -348,7 +348,8 @@ told : State × News → State × List Errand
       Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; _ ↦ [])))
   state, Came (Envelope _ _ change)  ↦ change ▷ (
       ThreadSaved _         ↦ (state, seen state);
-      EngineInstall _ _ _   ↦ (state, [Survey]);
+      SettingSaved key _    ↦ paged state (pages.stirred state.pages state.book state.now key);
+      EngineInstall _ _ _   ↦ renewed state ▷ ((next, errands) ↦ (next, Survey ∷ errands));
       EngineDiscovery _ _ _ ↦ (state, [Survey]);
       EngineSignIn _ _ _    ↦ (state, [Survey]);
       _                     ↦ (state, []))
@@ -356,6 +357,9 @@ told : State × News → State × List Errand
   state, Earlier _ _                 ↦ fetching (state {reaching = False})
   state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
   state, _                           ↦ (state, [])
+
+renewed : State → State × List Errand
+  state ↦ paged state (pages.renewed state.pages state.book state.now)
 
 fetching : State → State × List Errand
   state ↦ (state, fetches state)
