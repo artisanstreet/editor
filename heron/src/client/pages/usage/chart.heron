@@ -1,0 +1,112 @@
+gives plotted
+
+use api/engine (EngineId)
+use client/counting (share)
+use client/meters (engine_ink, quota_shades)
+use client/pages/usage/story (Series)
+use client/theme (Tones, veiled)
+use colour (Colour, in_bytes)
+use element (Mark, Paint)
+use geometry (Rect, still)
+use std/data/list (flat_map, item, numbered, range)
+use std/number/float (maximum, minimum, show_float)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command)
+use vector/stroke (Cap, Join, Pen)
+
+Outline = Outline {engine : EngineId, spots : List (F64 × F64)}
+
+plotted : Tones × List Series × ℤ × Maybe ℤ → (F64 × F64 → List Mark)
+  t, lines, most, chosen ↦ (width, height ↦
+      outlines lines most width (height - 16.0) ▷ (all ↦ [Within (Rect 0.0 0.0 width height)
+      ([drafted ("usage grid") (map (range 0 4) (n ↦ rule t width height n)) width height]
+          ⧺ [drafted ("usage areas " ⧺ name_of all) (flat_map all (one ↦ area t one width height))
+              width height]
+          ⧺ [drafted ("usage lines " ⧺ name_of all) (map all (one ↦ rim t one width)) width height]
+          ⧺ (chosen ▷ (Some at ↦ cursor t all at width height; None ↦ [])))]))
+
+drafted : Text × List Shape × F64 × F64 → Mark
+  name, shapes, width, height ↦ Drafted
+      (Drawing {
+          name = name ⧺ " " ⧺ show_float width ⧺ " " ⧺ show_float height,
+          view = Rect 0.0 0.0 width height,
+          contained = True,
+          precision = 16.0,
+          opacity = 1.0,
+          shapes})
+      (Rect 0.0 0.0 width height)
+
+name_of : List Outline → Text
+  all ↦ join (flat_map all (one ↦ map one.spots ((_, y) ↦ show_float y) ⧺ ["|"])) " "
+
+outlines : List Series × ℤ × F64 × F64 → List Outline
+  lines, most, width, height ↦
+      map lines (line ↦ Outline line.engine (spots_of line.tokens most width height))
+
+spots_of : List ℤ × ℤ × F64 × F64 → List (F64 × F64)
+  tokens, most, width, height ↦ tokens ▷ (
+      [one] ↦ [(0.0, level one), (width, level one)];
+      _     ↦
+          map (numbered tokens) (n, amount ↦ (float n * width / float (#tokens - 1), level amount)))
+      where level = (amount ↦ (1.0 - share amount most) * height + 8.0)
+
+curve : List (F64 × F64) → List Command
+  (x, y) ∷ rest  ↦ Move (x, y) ∷ bends x y rest
+  []             ↦ []
+
+bends : F64 × F64 × List (F64 × F64) → List Command
+  _, _, []                 ↦ []
+  x, y, (far, low) ∷ rest  ↦ Cubic (middle, y) (middle, low) (far, low) ∷ bends far low rest
+      where middle = (x + far) * 0.5
+
+rule : Tones × F64 × F64 × ℤ → Shape
+  t, width, height, n ↦ Shape [Move (0.0, y), Line (width, y)] (Drawn (Pen 1.0 Butt (Miter 4.0)))
+      (Flat (in_bytes (veiled t.line 0.65))) still
+      where y = float n * (height - 16.0) / 4.0 + 8.0
+
+reach : Outline → F64 × F64
+  one ↦ fold one.spots (1.0e9, 0.0) ((top, low), (_, y) ↦ (minimum top y, maximum low y))
+
+area : Tones × Outline × F64 × F64 → List Shape
+  t, one, width, height ↦ top < floor ▷ (
+      True  ↦ [Shape (curve one.spots ⧺ [Line (width, floor), Line (0.0, floor), Close])
+          (Filled False)
+          (Along (0.0, top) (0.0, floor) [Step 0.0 (veiled ink 0.44), Step 1.0 (veiled ink 0.025)]
+              still)
+          still];
+      False ↦ [])
+      where (top, _) = reach one,
+            floor    = height - 8.0,
+            ink      = in_bytes (engine_ink t one.engine)
+
+rim : Tones × Outline × F64 → Shape
+  t, one, _ ↦ Shape (curve one.spots) (Drawn (Pen 2.0 Dome Round))
+      (top < low ▷ (
+          True  ↦ Along (0.0, low) (0.0, top) (quota_shades t one.engine) still;
+          False ↦ Flat (in_bytes (engine_ink t one.engine))))
+      still
+      where (top, low) = reach one
+
+cursor : Tones × List Outline × ℤ × F64 × F64 → List Mark
+  t, all, at, width, height ↦
+      flat_map all (one ↦ item one.spots at ▷ (Some spot ↦ [(one.engine, spot)]; None ↦ [])) ▷ (
+          []                        ↦ [];
+          (engine, (x, y)) ∷ others ↦ [drafted ("usage cursor " ⧺ decimal at ⧺ " " ⧺ name_of all)
+              (Shape [Move (x, 0.0), Line (x, height)] (Drawn (Pen 1.0 Butt (Miter 4.0)))
+                      (Flat t.muted) still
+                  ∷ flat_map ((engine, (x, y)) ∷ others) (ink, spot ↦ knob t ink spot))
+              width height])
+
+knob : Tones × EngineId × (F64 × F64) → List Shape
+  t, engine, (x, y) ↦ [
+      Shape (circle x y 5.0) (Filled False) (Flat (in_bytes (engine_ink t engine))) still,
+      Shape (circle x y 5.0) (Drawn (Pen 2.0 Butt (Miter 4.0))) (Flat (in_bytes t.background))
+          still]
+
+circle : F64 × F64 × F64 → List Command
+  x, y, r ↦ [
+      Move (x + r, y),
+      Arc (r, r) 0.0 False True (x - r, y),
+      Arc (r, r) 0.0 False True (x + r, y),
+      Close]

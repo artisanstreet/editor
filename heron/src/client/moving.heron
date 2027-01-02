@@ -1,0 +1,67 @@
+gives growing_from, appearing, gleaming, glimmering
+
+use client/theme (Tones)
+use client/parts (behind)
+use colour (Colour)
+use element (Element, Mark, Paint, Look, Gleam, Stance, forever, look)
+use geometry (Rect)
+use std/data/list (range)
+use std/number/float (magnitude, maximum)
+use vector/drawing (Inking)
+use vector/path (Command)
+use motion (Curve, smooth_out, ease_in_out, eased, along)
+
+opening = 0.25
+
+smallest = 0.97
+
+sweep = 2.0
+
+growing_from : ∀ M. (F64 × F64) × Element M → Element M
+  about, element ↦ entering element smooth_out (look, progress ↦ look {
+      opacity = look.opacity * progress,
+      stance = Some (Stance (along smallest 1.0 progress) about (0.0, 0.0))})
+
+appearing : ∀ M. Element M → Element M
+  element ↦ entering element ease_in_out (look, progress ↦ look {opacity = look.opacity * progress})
+
+entering : ∀ M. Element M × Curve × (Look × F64 → Look) → Element M
+  element, curve, change ↦ element {
+      lives = opening,
+      look = (touch ↦ change (element.look touch) (eased curve (touch.age / opening)))}
+
+gleaming : ∀ M. Tones × Element M → Element M
+  t, element ↦ element {
+      lives = forever,
+      look = (touch ↦ (element.look touch) {
+          gleam = Some (Gleam {target = t.text, spread = 36.0, phase = touch.age / sweep})})}
+
+strips = 36
+
+wait = 1.0
+
+glimmering : ∀ M. F64 → Element M
+  border ↦ (behind (_, _ ↦ [])) {
+      lives = forever,
+      look = (touch ↦ look {
+          face = Some (width, height ↦ touch.age < wait ▷ (
+              True  ↦ [];
+              False ↦ [Within (Rect border border (width - 2.0 * border) (height - 2.0 * border))
+                  (map (range 0 (strips - 1)) (n ↦ strip n (touch.age / sweep) width height))]))})}
+
+strip : ℤ × F64 × F64 × F64 → Mark
+  n, turns, width, height ↦ Traced
+      [
+          Move (edge n, 0.0),
+          Line (edge (n + 1), 0.0),
+          Line (edge (n + 1) + width, height),
+          Line (edge n + width, height),
+          Close]
+      (Filled False) (Solid (Srgba shade shade shade cover))
+      where edge   = (n ↦ (2.0 * float n / float strips - 1.0) * width),
+            centre = 1.75 * (turns - floor turns) - 0.2,
+            place  = (float n + 0.5) / float strips,
+            near   = maximum 0.0 (1.0 - magnitude (place - centre) / 0.18),
+            light  = near * near * (3.0 - 2.0 * near),
+            cover  = 0.15 * light + 0.09,
+            shade  = 0.24 * light / cover

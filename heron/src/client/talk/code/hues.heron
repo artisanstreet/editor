@@ -1,0 +1,268 @@
+gives Stroke ⊎, strokes
+
+use client/talk/code/bits (Bit, Inside, Sort)
+use client/talk/code/tongue (Calls, Declaring, Hue, Shape, Titles, Tongue, words_of)
+use std/data/set (Set, has)
+use std/format/scan (byte_at)
+use std/text/text (lower, upper, starts_with)
+
+Stroke = Stroke {hue : Hue, from : ℤ, until : ℤ}
+
+strokes : Tongue × List Bit → List Stroke
+  t, bits ↦ walked t [] bits []
+
+walked : Tongue × List Bit × List Bit × List Stroke → List Stroke
+  _, _, [], done             ↦ reverse done
+  t, back, bit ∷ rest, done  ↦ walked t (bit ∷ back) rest (bit.sort ▷ (
+      Literal holes ↦ fold (literal t holes bit.from bit.until) done (all, stroke ↦ stroke ∷ all);
+      _             ↦ hue_of t back bit rest ▷ (
+          Some hue ↦ Stroke hue bit.from bit.until ∷ done;
+          None     ↦ done)))
+
+literal : Tongue × List Inside × ℤ × ℤ → List Stroke
+  _, [], from, until           ↦ quoted from until
+  t, hole ∷ rest, from, until  ↦ quoted from hole.from
+      ⧺ (hole.is_lit ▷ (
+          True  ↦ layered (strokes t hole.bits) hole.from hole.until;
+          False ↦ strokes t hole.bits)) ⧺ literal t rest hole.until until
+
+layered : List Stroke × ℤ × ℤ → List Stroke
+  [], from, until             ↦ quoted from until
+  stroke ∷ rest, from, until  ↦ quoted from stroke.from ⧺ [stroke] ⧺ layered rest stroke.until until
+
+quoted : ℤ × ℤ → List Stroke
+  from, until ↦ from < until ▷ (True ↦ [Stroke Quoted from until]; False ↦ [])
+
+hue_of : Tongue × List Bit × Bit × List Bit → Maybe Hue
+  t, back, bit, ahead ↦ bit.sort ▷ (
+      Note      ↦ is_plain_note t bit.text ▷ (True ↦ None; False ↦ Some Remark);
+      Number    ↦ counted t bit;
+      Dyed hue  ↦ Some hue;
+      Literal _ ↦ Some Quoted;
+      Word      ↦ worded t back bit ahead;
+      Sign      ↦ signed t back bit ahead)
+
+is_plain_note : Tongue × Text → Bool
+  t, text ↦ t.shape ▷ (
+      Queried ↦ starts_with text "--";
+      Noted   ↦ ¬ starts_with text "///" ∧ ¬ starts_with text "/**";
+      _       ↦ False)
+
+counted : Tongue × Bit → Maybe Hue
+  t, bit ↦ t.shape ▷ (
+      Shelled ↦ t.heredocs ▷ (True ↦ None; False ↦ Some Figure);
+      _       ↦ Some Figure)
+
+signed : Tongue × List Bit × Bit × List Bit → Maybe Hue
+  t, back, bit, ahead  ↦ Some Deed
+      when t.shape = Rusty ∧ bit.text = "!" ∧ is_bang (bit ∷ ahead) ∧ is_word back
+  t, _, bit, _         ↦ Some Kind   when has t.kinds bit.text
+  _, _, _, _           ↦ None
+
+is_bang : List Bit → Bool
+  bang ∷ open ∷ _  ↦
+      bang.text = "!" ∧ ¬ bang.apart ∧ (open.text = "(" ∨ open.text = "[" ∨ open.text = "{")
+  _                ↦ False
+
+is_word : List Bit → Bool
+  bit ∷ _  ↦ bit.sort ▷ (Word ↦ True; _ ↦ False)
+  []       ↦ False
+
+worded : Tongue × List Bit × Bit × List Bit → Maybe Hue
+  t, back, bit, ahead ↦ is_member ∨ is_bracketed t back ahead ▷ (
+      True  ↦ shaped;
+      False ↦ (
+              has t.reserved name ∧ is_used t back name ahead,
+              has t.figures name,
+              has t.kinds name)
+          ▷ (
+              (True, _, _) ↦ Some Reserved;
+              (_, True, _) ↦ Some Figure;
+              (_, _, True) ↦ Some Kind;
+              _            ↦ shaped))
+      where name      = cased t bit.text,
+            is_member = text_of back = "." ∨ text_of back = "?.",
+            shaped    = in_marks t back ▷ (True ↦ None; False ↦ named t back bit ahead)
+
+cased : Tongue × Text → Text
+  t, text ↦ t.folds_case ▷ (True ↦ lower text; False ↦ text)
+
+is_used : Tongue × List Bit × Text × List Bit → Bool
+  t, back, name, ahead ↦ ¬ is_key t ahead ∧ (¬ has t.loose name ∨ leads_on ahead)
+
+leads_on : List Bit → Bool
+  bit ∷ _  ↦ bit.sort ▷ (Word ↦ True; Literal _ ↦ True; _ ↦ bit.text = "{" ∨ bit.text = "*")
+  []       ↦ False
+
+in_marks : Tongue × List Bit → Bool
+  t, back ↦ t.shape = Rusty ∧ opened_by_hash back 0 24
+
+opened_by_hash : List Bit × ℤ × ℤ → Bool
+  _, _, 0                 ↦ False
+  [], _, _                ↦ False
+  bit ∷ rest, deep, room  ↦ bit.text ▷ (
+      "]" ↦ False;
+      ";" ↦ False;
+      "{" ↦ False;
+      "[" ↦ text_of rest = "#" ∨ text_of rest = "!" ∧ bit.from > 0 ∧ second_of rest = "#";
+      _   ↦ opened_by_hash rest deep (room - 1))
+
+second_of : List Bit → Text
+  _ ∷ bit ∷ _  ↦ bit.text
+  _            ↦ ""
+
+named : Tongue × List Bit × Bit × List Bit → Maybe Hue
+  t, back, bit, ahead  ↦ None   when has t.reserved bit.text ∧ t.shape = Scripted ∧ is_key t ahead
+  t, back, bit, ahead  ↦ Some Kind   when t.shape = Keyed
+  t, back, bit, ahead  ↦ text_of ahead = ":" ▷ (True ↦ None; False ↦ Some Quoted)
+      when t.shape = Flowing
+  t, back, bit, ahead  ↦ Some Kind   when follows t back t.shapers
+  t, back, bit, ahead  ↦ Some Kind   when t.titles_first ∧ is_titled t back bit ahead
+  t, back, bit, ahead  ↦ Some Deed   when follows t back t.namers ∨ has t.deeds bit.text
+  t, back, bit, ahead  ↦ Some Kind   when text_of back = "new"
+  t, back, bit, ahead  ↦ Some Deed   when is_called t back bit ahead
+  t, back, bit, ahead  ↦ Some Kind   when is_titled t back bit ahead ∨ is_declared t back bit ahead
+  t, back, bit, ahead  ↦ Some Deed
+      when t.shape = Rubied
+          ∧ ¬ starts_with bit.text "@"
+          ∧ ¬ starts_with bit.text "$"
+          ∧ byte_at (bytes bit.text) 0 ∈ 97‥122
+  _, _, _, _           ↦ None
+
+text_of : List Bit → Text
+  bit ∷ _  ↦ bit.text
+  []       ↦ ""
+
+follows : Tongue × List Bit × Set Text → Bool
+  t, back, names ↦ has names (cased t (text_of back))
+
+is_called : Tongue × List Bit × Bit × List Bit → Bool
+  t, back, bit, ahead ↦ is_call
+      ∨ (t.shape ▷ (
+          Scripted ↦ is_arrow ahead ∨ is_template ahead;
+          Rusty    ↦ is_bang ahead ∨ text_of ahead = "::" ∧ second_of ahead = "<";
+          Noted    ↦ text_of ahead = "{" ∧ is_member;
+          Shelled  ↦ is_command t back bit ahead;
+          Snaking  ↦ starts_with bit.text "@";
+          _        ↦ False))
+      where is_member = text_of back = ".",
+            is_call   = text_of ahead = "("
+                ∧ (t.calls ▷ (
+                    Silent     ↦ False;
+                    Free       ↦ ¬ is_member;
+                    Members    ↦ is_member ∨ is_word back ∧ ¬ follows t back t.reserved;
+                    Everywhere ↦ ¬ starts_with bit.text "#";
+                    Commands   ↦ is_member ∨ t.heredocs))
+
+is_template : List Bit → Bool
+  bit ∷ _  ↦ starts_with bit.text "`" ∧ ¬ bit.apart
+  []       ↦ False
+
+is_command : Tongue × List Bit × Bit × List Bit → Bool
+  t, back, bit, ahead ↦ ¬ is_set ahead
+      ∧ ¬ has t.loose bit.text
+      ∧ ¬ starts_with bit.text "$"
+      ∧ ¬ starts_with bit.text "-"
+      ∧ (back ▷ (
+          []         ↦ True;
+          before ∷ _ ↦ before.text ≠ "\\" ∧ bit.fresh
+              ∨ has starters before.text
+              ∨ before.text = "=" ∧ ¬ t.heredocs))
+
+is_set : List Bit → Bool
+  bit ∷ _  ↦ bit.text = "=" ∧ ¬ bit.apart ∨ bit.text = ")"
+  []       ↦ False
+
+starters = words_of "| || && ; ( $( { ! & do then else if while until elif"
+
+is_key : Tongue × List Bit → Bool
+  t, ahead ↦ t.shape = Scripted ∧ text_of ahead = ":"
+
+is_titled : Tongue × List Bit × Bit × List Bit → Bool
+  t, back, bit, ahead ↦ is_title t bit.text
+      ∧ (t.shape ▷ (
+          Scripted ↦ text_of back ≠ "."
+              ∧ ¬ (is_key t ahead ∧ (bit.fresh ∨ text_of back = "{" ∨ text_of back = ","));
+          Snaking  ↦ text_of back ≠ ".";
+          Noted    ↦ text_of back ≠ "import";
+          _        ↦ True))
+
+is_title : Tongue × Text → Bool
+  t, name ↦ t.titles ▷ (
+      Common        ↦ False;
+      Titled spares ↦
+          byte_at (bytes name) 0 ∈ 65‥90 ∧ ¬ (spares ∧ #(bytes name) > 1 ∧ upper name = name))
+
+is_declared : Tongue × List Bit × Bit × List Bit → Bool
+  t, back, bit, ahead ↦ t.declares ▷ (
+      Undeclared ↦ is_bracketed t back ahead;
+      Before     ↦ ¬ starts_with bit.text "#"
+          ∧ text_of back ≠ "goto"
+          ∧ bit.text ≠ "goto"
+          ∧ (names_next t ahead ∧ ¬ (t.calls = Members ∧ second_of ahead = "(")
+              ∨ t.calls = Members ∧ is_class_name t back bit ahead
+              ∨ is_pointed ahead ∧ starts_one t back);
+      After      ↦ is_word back ∧ ¬ bit.fresh ∧ ¬ follows t back t.reserved
+          ∨ text_of back = "*" ∧ is_apart back)
+
+is_class_name : Tongue × List Bit × Bit × List Bit → Bool
+  t, back, bit, ahead ↦ byte_at (bytes bit.text) 0 ∈ 65‥90
+      ∧ (text_of back = ":" ∧ ¬ is_word ahead
+          ∨ text_of ahead = "<"
+          ∨ text_of back = "<"
+          ∨ text_of back = "(" ∧ text_of ahead = ")"
+          ∨ has modifiers (text_of back) ∧ text_of ahead = "(")
+
+modifiers = words_of "public private protected internal static"
+
+is_bracketed : Tongue × List Bit × List Bit → Bool
+  t, back, ahead ↦ t.shape = Shelled ∧ ¬ t.heredocs ∧ leads_to back "[" 8 ∧ leads_to ahead "]" 12
+
+leads_to : List Bit × Text × ℤ → Bool
+  _, _, 0                 ↦ False
+  [], _, _                ↦ False
+  bit ∷ rest, sign, room  ↦ bit.text = sign
+      ∨ (bit.text = "." ∨ bit.text = "," ∨ is_word [bit]) ∧ leads_to rest sign (room - 1)
+
+is_apart : List Bit → Bool
+  bit ∷ _  ↦ bit.apart
+  []       ↦ False
+
+names_next : Tongue × List Bit → Bool
+  t, ahead ↦ is_word ahead ∧ ¬ has t.reserved (text_of ahead)
+
+is_pointed : List Bit → Bool
+  sign ∷ rest  ↦ (sign.text = "*" ∨ sign.text = "&")
+      ∧ (rest ▷ (
+          next ∷ _ ↦ next.sort ▷ (Word ↦ True; Sign ↦ next.text = ")" ∨ next.text = "*"; _ ↦ False);
+          []       ↦ False))
+  []           ↦ False
+
+starts_one : Tongue × List Bit → Bool
+  t, back ↦ has boundaries (text_of back) ∨ has t.reserved (text_of back)
+
+boundaries = words_of "( , ; { } ::"
+
+is_arrow : List Bit → Bool
+  ahead ↦ ahead ▷ (sign ∷ rest ↦ (sign.text = "=" ∨ sign.text = ":") ∧ is_function rest; [] ↦ False)
+
+is_function : List Bit → Bool
+  bit ∷ rest  ↦ bit.text ▷ (
+      "async"    ↦ is_function rest;
+      "function" ↦ True;
+      "("        ↦ is_arrow_after (past_brackets rest 1);
+      _          ↦ bit.sort = Word ∧ text_of rest = "=>")
+  []          ↦ False
+
+past_brackets : List Bit × ℤ → List Bit
+  rest, 0            ↦ rest
+  [], _              ↦ []
+  bit ∷ rest, depth  ↦ past_brackets rest (bit.text ▷ ("(" ↦ depth + 1; ")" ↦ depth - 1; _ ↦ depth))
+
+is_arrow_after : List Bit → Bool
+  ahead ↦ ahead ▷ (bit ∷ rest ↦ bit.text = "=>" ∨ bit.text = ":" ∧ arrow_soon rest 12; [] ↦ False)
+
+arrow_soon : List Bit × ℤ → Bool
+  _, 0              ↦ False
+  [], _             ↦ False
+  bit ∷ rest, room  ↦ bit.text = "=>" ∨ bit.text ≠ ";" ∧ bit.text ≠ "{" ∧ arrow_soon rest (room - 1)

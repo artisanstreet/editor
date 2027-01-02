@@ -1,0 +1,158 @@
+gives model_name, lineup_told, cache_told, rhythm_told, streak_told
+
+use api/model (Model, new_model)
+use client/counting (counted, tenths_told)
+use client/pages/usage/story (hour_told)
+use std/data/list (count, flat_map, last, largest, sum, unique_by)
+use std/data/map (Map, changed, empty, entries)
+use std/text/text (characters, drop, holds, split, take, upper)
+use text/spacing (trimmed)
+
+model_name : Text × List Model → Text
+  id, models ↦ flat_map models (model ↦ given_name model (spoken ↦ spoken = trimmed id)) ▷ (
+      name ∷ _ ↦ name;
+      []       ↦ unique_by
+              (flat_map models (model ↦ given_name model (spoken ↦
+                  spoken = native ∨ native = trimmed id ∧ bare spoken = native)))
+              (name ↦ name)
+          ▷ ([name] ↦ name; _ ↦ made_name native))
+      where native = bare (trimmed id)
+
+bare : Text → Text
+  id ↦ last (split id "/") ▷ (Some part ↦ part; None ↦ id)
+
+given_name : Model × (Text → Bool) → List Text
+  model, is_meant ↦ trimmed model.name ▷ (name ↦
+      name ≠ "" ∧ name ≠ model.id ∧ is_meant model.id ▷ (True ↦ [name]; False ↦ []))
+
+made_name : Text → Text
+  ""  ↦ "Unspecified model"
+  id  ↦ holds id " " ▷ (
+      True  ↦ id;
+      False ↦ join
+          (map (keep (flat_map (split id "-") (part ↦ split part "_")) (part ↦ part ≠ "")) capital)
+          " ")
+
+capital : Text → Text
+  "gpt"  ↦ "GPT"
+  "oss"  ↦ "OSS"
+  "ai"   ↦ "AI"
+  part   ↦ upper (take part 1) ⧺ drop part 1
+
+lineup_told : List (Maybe Text × ℤ) → Text
+  used ↦ entries tally ▷ (
+      [] ↦ "Your engines didn’t report any model names.";
+      _  ↦ is_partial ▷ (
+          True  ↦ "You’ve used at least " ⧺ counted models "model"
+              ⧺ ". Some runs didn’t report a model.";
+          False ↦ ranked (entries tally)))
+      where counting   = keep used ((_, tokens) ↦ tokens > 0),
+            is_partial = count counting ((name, _) ↦ name = None) > 0,
+            tally      = fold counting empty (so_far, (name, tokens) ↦ name ▷ (
+                Some known ↦ changed so_far known 0 (n ↦ n + tokens);
+                None       ↦ so_far)),
+            models     = #(entries tally)
+
+ranked : List (Text × ℤ) → Text
+  [(name, _)]  ↦ "You’ve used one model. " ⧺ name ⧺ " got every token."
+  tally        ↦ leaders ▷ (
+      [(name, _)] ↦ top * 2 > all ▷ (
+          True  ↦ used ⧺ " models, but you keep coming back to " ⧺ name ⧺ ".";
+          False ↦ #tally ≥ 4 ∧ top * 5 < all * 2 ▷ (
+              True  ↦ "You’ve spread your tokens across " ⧺ decimal (#tally) ⧺ " models. Even "
+                  ⧺ name ⧺ " got less than 40%.";
+              False ↦ used ⧺ " models. " ⧺ name ⧺ " takes the lead by token count."));
+      _           ↦ #leaders = #tally ▷ (
+          True  ↦ "You’ve split your tokens evenly across " ⧺ decimal (#tally) ⧺ " models.";
+          False ↦ used ⧺ " models. " ⧺ decimal (#leaders) ⧺ " are tied for the most tokens."))
+      where amounts = map tally ((_, tokens) ↦ tokens),
+            top     = largest amounts ▷ (Some n ↦ n; None ↦ 0),
+            all     = sum amounts,
+            leaders = keep tally ((_, tokens) ↦ tokens = top),
+            used    = "You’ve used " ⧺ decimal (#tally)
+
+cache_told : Maybe ℤ → Text × Text
+  None         ↦ ("The token split.", "No input tokens reported.")
+  Some tenths  ↦ (
+      tenths ▷ (
+          n ↦ "Responsible with tokens." when n ≥ 800;
+          n ↦ "Keeping an eye on the bill." when n ≥ 600;
+          n ↦ "A taste for fresh tokens." when n ≥ 400;
+          n ↦ "Put it on the company card." when n ≥ 200;
+          _ ↦ "Money is no object."),
+      tenths_told tenths ⧺ "% of your input came from cache.")
+
+streak_told : ℤ → Text
+  0  ↦ "One day at a time."
+  1  ↦ "One day at a time."
+  7  ↦ "A whole week straight."
+  n  ↦ decimal n ⧺ " days in a row."
+
+rhythm_told : List ℤ → Text × Text × ℤ × ℤ
+  hours ↦ (title, detail, hour, peak)
+      where peak            = largest hours ▷ (Some n ↦ n; None ↦ 0),
+            hour            = place_of hours peak 0,
+            at              = hour_told hour,
+            (jest, aside)   = jest_at hour,
+            (title, detail) = count hours (n ↦ n = peak) > 1 ▷ (
+                True  ↦ (
+                    "Too close to call.",
+                    at ⧺ " is tied for your busiest hour to start a thread.");
+                False ↦ (
+                    jest,
+                    (sum hours = 1 ▷ (
+                            True  ↦ "You started your first thread at ";
+                            False ↦ "You are most likely to start a thread at ")) ⧺ at ⧺ ". "
+                        ⧺ aside))
+
+place_of : List ℤ × ℤ × ℤ → ℤ
+  [], _, _              ↦ 0
+  n ∷ rest, wanted, at  ↦ n = wanted ▷ (True ↦ at; False ↦ place_of rest wanted (at + 1))
+
+jest_at : ℤ → Text × Text
+  hour  ↦ ("Yesterday ran late.", "Was this supposed to take five minutes?")   when hour < 4
+  hour  ↦ ("Early bird. Or late worm?", "Did you get a genius idea?")          when hour < 6
+  hour  ↦ ("First one in.", "Did you beat the alarm?")                         when hour < 9
+  hour  ↦ ("Business hours. How civil.", "Is this the part before the first meeting?")
+      when hour < 12
+  hour  ↦ ("A working lunch.", "What’s on the menu?")                          when hour < 14
+  hour  ↦ ("In broad daylight.", "Did someone cancel a meeting?")              when hour < 17
+  hour  ↦ ("The second shift.", "Is this the project you actually wanted to work on?")
+      when hour < 21
+  _     ↦ ("Just a quick fix.", "How late did that one go?")
+
+test lineup_told from "editor-sidebar tests/sidebar/usage/history.rs, model_mix"
+  []  ↦ "Your engines didn’t report any model names."
+  [(Some "A", 0), (None, 5)]                     ↦ "Your engines didn’t report any model names."
+  [(Some "A", 5), (None, 5)]                     ↦
+      "You’ve used at least 1 model. Some runs didn’t report a model."
+  [(Some "A", 5), (Some "A", 1)]                 ↦ "You’ve used one model. A got every token."
+  [(Some "A", 5), (Some "B", 5)]                 ↦
+      "You’ve split your tokens evenly across 2 models."
+  [(Some "A", 5), (Some "B", 5), (Some "C", 1)]  ↦
+      "You’ve used 3 models. 2 are tied for the most tokens."
+  [(Some "A", 6), (Some "B", 5)]                 ↦
+      "You’ve used 2 models, but you keep coming back to A."
+  [(Some "A", 5), (Some "B", 4), (Some "C", 1)]  ↦
+      "You’ve used 3 models. A takes the lead by token count."
+  [(Some "A", 35), (Some "B", 30), (Some "C", 20), (Some "D", 15)]  ↦
+      "You’ve spread your tokens across 4 models. Even A got less than 40%."
+
+named : Text → Text
+  id ↦ model_name id [
+      new_model "openrouter/qwen/qwen3-coder" "Qwen3 Coder",
+      new_model "opus" "Opus 5.6",
+      new_model "same" "same",
+      new_model "a/twin" "One",
+      new_model "b/twin" "Two"]
+
+test named from "editor-sidebar sidebar/usage/history.rs, model_name"
+  "opus"                   ↦ "Opus 5.6"
+  "anthropic/opus"         ↦ "Opus 5.6"
+  "qwen3-coder"            ↦ "Qwen3 Coder"
+  "other/qwen3-coder"      ↦ "Qwen3 Coder"
+  "twin"                   ↦ "Twin"
+  "gpt-oss_120b"           ↦ "GPT OSS 120b"
+  "openrouter/some model"  ↦ "some model"
+  "same"                   ↦ "Same"
+  ""                       ↦ "Unspecified model"

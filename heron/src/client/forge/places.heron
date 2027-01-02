@@ -1,0 +1,43 @@
+gives Noting, file_read, file_changed, turned_to_host
+
+use std/data/bytes (lossy_text)
+use std/format/json (Json)
+use std/system/file (LockMode)
+use files/lock (Locking, locked, unlocked)
+use files/private (Staging, stored_private)
+use json (read, with_member, written)
+use trouble (reason)
+
+ports Noting = Locking, Staging, read_bytes
+
+Outcome = Done Json ⊎ Undone Text
+
+file_read : Text → Task Json ✗ Text needs read_bytes
+  path ⇒ ⇒ path
+      @ read_bytes
+      ▷ (
+          content    ⇒ answer (members_in path (lossy_text content));
+          ✗ NoFile _ ⇒ answer (Obj []);
+          ✗ why      ✗ reason why)
+
+members_in : Text × Text → Json ✗ Text
+  path, content ↦ read content
+      ▷ (✗ _ ↦ Null)
+      ▷ (Obj members ↦ Obj members; _ ✗ path ⧺ " isn't valid, so it is left as it is")
+
+file_changed : Text × (Json → Json) → Task Json ✗ Text needs Noting
+  path, change ⇒
+    lock  ← locked (path ⧺ ".lock") ExclusiveLock
+    saved ← rewritten path change ▷ (now ↦ Done now; ✗ why ↦ Undone why)
+    ← unlocked lock
+    ! saved ▷ (Done now ↦ now; Undone why ✗ why)
+
+rewritten : Text × (Json → Json) → Task Json ✗ Text needs Noting
+  path, change ⇒
+    before ← file_read path
+    after  = change before
+    ← stored_private path (bytes (written after))
+    ! after
+
+turned_to_host : Text × Text → Task Json ✗ Text needs Noting
+  folder, id ⇒ ⇒ file_changed (folder ⧺ "/hosts.json") (hosts ↦ with_member hosts "last" (Str id))

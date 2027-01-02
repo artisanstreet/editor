@@ -1,45 +1,65 @@
 gives overlays
 
 use api/thread (Project, Thread, is_unread)
+use client/album (Album, Shot, shot_at)
 use client/buttons (bare)
 use client/forge/book (Book, is_settled, is_running)
 use client/forge/courier (Amendment)
 use client/icons as icons
 use client/icons (icon)
 use client/menus (seams)
-use client/pages/pages (Page)
+use client/pages/pages (Page, PageMessage)
+use client/pages/usage/quotas (quotas)
+use client/pages/usage/state (UsageMessage)
 use client/pages/settings/view as settings
+use client/moving (growing_from)
 use client/parts (full, none, column, growing, cover, at, behind, same, pressing, floating)
 use client/shapes (ridge, pane)
 use client/owner (Owner)
 use client/portrait (portrait)
 use client/state (State, Menu, Naming, Message)
 use client/theme (Tones, Mode, raised, rest_shade, field_shade, sheet_shade, black, veiled, picking)
+use client/talk/paints (label_of, notations, tint_in, written_as)
 use client/words as words
 use colour (Colour, in_bytes)
-use element (Element, Content, Mark, Paint, Halo, Look, Role, Entry, look, box, phrase)
+use element (
+    Element, Content, Mark, Paint, Halo, Look, Role, Entry, Run, inherited, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
+use photo (Photo, Fit)
+use std/number/float (maximum, minimum)
 use layout (Length, Sides, Align, Frame, frame, even)
 use std/data/list (find_first)
 use std/data/map (find)
+use std/text/text (split_once)
 use text/paragraph (Flowing)
 use vector/drawing (Drawing)
 
 overlays : Tones × State → List (Element Message)
   t, state ↦ (state.settings ▷ (True ↦ [floating (settings.view t state)]; False ↦ []))
       ⧺ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
+      ⧺ (state.enlarged ▷ (Some key ↦ [viewer t state.album key]; None ↦ []))
+      ⧺ (state.lost ▷ (Some (path, why) ↦ [missing t path why]; None ↦ []))
 
 menu_over : Tones × State → List (Element Message)
   t, state ↦ state.menu ▷ (
-      AboutOwner                    ↦ [owner_menu t state.owner];
+      AboutOwner                    ↦ [owner_menu t state];
       AboutThread id place          ↦ find state.book.threads id ▷ (
           Some thread ↦ [sheet_at t place (thread_lines t state.book thread)];
           None        ↦ []);
+      AboutTint value place         ↦ [sheet_at t place (tint_lines t value)];
       AboutProject id place is_sure ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (
           Some project ↦ [sheet_at t place (project_lines t project place is_sure)];
           None         ↦ []);
       _                             ↦ [])
+
+tint_lines : Tones × Text → List (Element Message)
+  t, value ↦ option t "Copy Value" icons.copy (Copied "" value)
+      ∷ (tint_in value ▷ (
+          Some tint ↦ map notations (notation ↦
+              option t ("Copy as " ⧺ label_of notation) icons.copy
+                  (Copied "" (written_as tint notation)));
+          None      ↦ []))
 
 thread_lines : Tones × Book × Thread → List (Element Message)
   t, book, thread ↦ (can_settle ▷ (
@@ -70,24 +90,40 @@ project_lines : Tones × Project × (F64 × F64) × Bool → List (Element Messa
       grave t "Remove" icons.trash (Forgot project.id)]
 
 sheet_at : Tones × (F64 × F64) × List (Element Message) → Element Message
-  t, (x, y), children ↦ floating
-      (carded t 10.4 (sheet_shade t) t.sheet
-          (column {pinned = Some (at x y), width = Pixels 210.0, padding = even 6.0, shrink = 0.0})
-          children)
+  t, (x, y), children ↦ growing_from (0.0, 0.0)
+      (floating
+          (carded t 10.4 (sheet_shade t) t.sheet
+              (column {
+                  pinned = Some (at x y),
+                  width = Pixels 210.0,
+                  padding = even 6.0,
+                  shrink = 0.0})
+              children))
 
-owner_menu : Tones × Owner → Element Message
-  t, owner ↦ floating
-      (carded t 10.4 (sheet_shade t) t.sheet
-          (column {
-              pinned = Some (Sides (Pixels 8.0) Auto Auto (Pixels 60.0)),
-              width = Pixels 316.0,
-              padding = even 6.0,
-              shrink = 0.0})
-          [
-              owner_line t owner,
-              wide_divider t,
-              option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun)) Flipped,
-              option t "Settings" icons.settings (Visited Settings)])
+owner_menu : Tones × State → Element Message
+  t, state ↦ growing_from (0.0, 1.0)
+      (floating
+          (carded t 10.4 (sheet_shade t) t.sheet
+              (column {
+                  pinned = Some (Sides (Pixels 8.0) Auto Auto (Pixels 60.0)),
+                  width = Pixels 316.0,
+                  padding = even 6.0,
+                  shrink = 0.0})
+              (map
+                      [
+                          owner_line t state.owner,
+                          wide_divider t,
+                          option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun))
+                              Flipped,
+                          option t "Settings" icons.settings (Visited Settings),
+                          wide_divider t]
+                      (element ↦ away state element)
+                  ⧺ (quotas t state ▷ ([] ↦ []; rows ↦ rows ⧺ [away state (wide_divider t)])))))
+
+away : State × Element Message → Element Message
+  state, element ↦ state.pages.usage.hovered ▷ (
+      Some _ ↦ element {entered = Some (Paged (ToUsage (Hovered None)))};
+      None   ↦ element)
 
 owner_line : Tones × Owner → Element Message
   t, owner ↦ box
@@ -153,7 +189,46 @@ divider : Tones → Element Message
       [seams t]
 
 renaming : Tones × Naming → Element Message
-  t, naming ↦ (pressing
+  t, naming ↦ dialog t "Rename Thread" (name_card t naming)
+
+missing : Tones × Text × Text → Element Message
+  t, path, why ↦ dialog t "Couldn't open the file"
+      (carded t 10.4 (rest_shade t) t.card
+          (column {width = full, padding = even 12.0, shrink = 0.0})
+          [(box (frame {width = full}) []) {
+              lettering = words.label {flowing = Some Folded},
+              content = Phrase (split_once why path ▷ (
+                  Some (before, after) ↦ [
+                      Run before inherited,
+                      Run path (words.code {size = None, tall = None, ink = Some (Solid t.muted)}),
+                      Run after inherited];
+                  None                 ↦ [Run why inherited]))}])
+
+viewer : Tones × Album × Text → Element Message
+  t, album, key ↦ (pressing
+      (floating
+          (box (frame {pinned = Some cover}) [
+              behind (width, height ↦ enlarged album key width height),
+              box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 12.0) Auto)}) [bare t
+                  icons.x Dismissed]]))
+      Dismissed)
+      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+enlarged : Album × Text × F64 × F64 → List Mark
+  album, key, width, height ↦ shot_at album key ▷ (
+      Some (Got photo _) ↦ [Shown photo
+          (Rect ((width - wide) / 2.0) ((height - tall) / 2.0) wide tall) Contained 8.0]
+          where scale = minimum (bounded (width - 112.0) 960.0 / float photo.width)
+                    (minimum (bounded (height - 112.0) 720.0 / float photo.height) 1.0),
+                wide  = scale * float photo.width,
+                tall  = scale * float photo.height;
+      _                  ↦ [])
+
+bounded : F64 × F64 → F64
+  size, most ↦ minimum most (maximum 1.0 size)
+
+dialog : Tones × Text × Element Message → Element Message
+  t, title, inside ↦ (pressing
       (floating
           (box (frame {pinned = Some cover, align = Centred, pack = AtMiddle}) [carded t 18.4
               (rest_shade t) t.background
@@ -167,10 +242,8 @@ renaming : Tones × Naming → Element Message
                           shrink = 0.0,
                           align = Centred,
                           padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
-                      [
-                          box growing [phrase "Rename Thread" words.heading],
-                          bare t icons.x Dismissed],
-                  name_card t naming]]))
+                      [box growing [phrase title words.heading], bare t icons.x Dismissed],
+                  inside]]))
       Dismissed)
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
 

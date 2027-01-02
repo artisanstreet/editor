@@ -56,12 +56,12 @@ trigger : Tones × List (Element Message) × Message → Element Message
       message)
       {look = (touch ↦ look {face = lit t 6.4 touch.hovered})}
 
-seams : Tones → Element Message
+seams : ∀ M. Tones → Element M
   t ↦ box (column {width = full, height = Pixels 2.0, shrink = 0.0}) (t.mode ▷ (
       Dark  ↦ [hair (veiled black 0.22), hair (veiled white 0.08)];
       Light ↦ [hair (Oklch 0.21 0.034 264.665 0.08), hair (veiled white 0.9)]))
 
-hair : Colour → Element Message
+hair : ∀ M. Colour → Element M
   colour ↦ (box (frame {width = full, height = Pixels 1.0}) []) {
       look = (_ ↦ look {fill = Some (Solid colour)})}
 

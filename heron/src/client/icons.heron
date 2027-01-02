@@ -1,9 +1,10 @@
-gives icon, whole, archive, arrow_up, chevron_down, chevron_right, paperclip, user, claude, openai,
+gives icon, whole, archive, arrow_up, chevron_down, chevron_up, arrow_back_up, chevron_right, paperclip, user, claude, openai,
     device_laptop, edit, folder, search, shopping_bag, usage, copy, list_details, file_text,
     file_pencil, file_spark, file_x, file_search, world, world_search, brain, bot_id, messages,
     tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
     opencode, antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell,
-    trash, moon, sun, settings, step_right
+    trash, moon, sun, settings, step_right, refresh, alert_triangle, download, plug_connected,
+    sparkles, starburst, wordmark_stacked, opencode_light, file_off
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -41,6 +42,7 @@ use svg "client/svg/tool.svg" as tool
 use svg "client/svg/target-arrow.svg" as target_arrow
 use svg "client/svg/info-circle.svg" as info_circle
 use svg "client/svg/alert-circle.svg" as alert_circle
+use svg "client/svg/alert-triangle.svg" as alert_triangle
 use svg "client/svg/shield-lock.svg" as shield_lock
 use svg "client/svg/player-stop-filled.svg" as player_stop_filled
 use svg "client/svg/terminal-2.svg" as terminal
@@ -56,8 +58,18 @@ use svg "client/svg/sun.svg" as sun
 use svg "client/svg/settings.svg" as settings
 use svg "client/svg/step-right.svg" as step_right
 use svg "client/svg/opencode.svg" as opencode
+use svg "client/svg/refresh.svg" as refresh
+use svg "client/svg/chevron-up.svg" as chevron_up
+use svg "client/svg/arrow-back-up.svg" as arrow_back_up
+use svg "client/svg/download.svg" as download
+use svg "client/svg/plug-connected.svg" as plug_connected
+use svg "client/svg/sparkles.svg" as sparkles
+use svg "client/svg/starburst.svg" as starburst
+use svg "client/svg/wordmark-stacked.svg" as wordmark_stacked
+use svg "client/svg/opencode-light.svg" as opencode_light
 use svg "client/svg/antigravity.svg" as antigravity
 use svg "client/svg/message-circle.svg" as message_circle
+use svg "client/svg/file-off.svg" as file_off
 use svg "client/svg/folder-plus.svg" as folder_plus
 
 icon : ∀ M. Drawing × F64 × Colour → Element M

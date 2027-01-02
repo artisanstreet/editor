@@ -1,0 +1,113 @@
+gives attached, pictured
+
+use client/album (Album, Shot, shot_at)
+use client/forge/pictures (picture_key)
+use client/buttons (Weight, button)
+use client/icons as icons
+use client/icons (icon)
+use client/parts (none, behind, column, pressing, same)
+use client/shapes (rounded)
+use client/state (Message)
+use client/talk/shots (thumb_edge, wide_edge)
+use client/theme (Tones)
+use client/words as words
+use colour (Colour)
+use element (Element, Content, Mark, Paint, look, box, phrase)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame)
+use photo (Photo, Fit)
+use vector/drawing (Inking)
+use vector/stroke (Pen, Cap, Join)
+use std/data/list (numbered)
+use std/number/float (minimum)
+
+attached : Tones × Album × Text × List Text → Element Message
+  t, album, text, [hash]  ↦ lone t album hash   when text = ""
+  t, album, text, hashes  ↦ box
+      (frame {
+          gap = Pixels 2.0,
+          wraps = True,
+          pack = AtEnd,
+          most_width = Pixels 576.0,
+          margin = Sides none none none (Pixels 8.0)})
+      (map (numbered hashes) (n, hash ↦ thumb t album hash size (tilt n (#hashes))))
+      where size = #hashes = 1 ▷ (True ↦ 42.0; False ↦ 38.0)
+
+tilt : ℤ × ℤ → F64
+  _, count  ↦ 0.0   when count ≤ 1
+  n, count  ↦ (count = 2 ▷ (True ↦ 3.5; False ↦ 4.2))
+      * (1.0 - 2.0 * float n / float (count - 1))
+
+thumb : Tones × Album × Text × F64 × F64 → Element Message
+  t, album, hash, size, degrees ↦ opening hash wide_edge
+      ((box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) []) {
+          content = Canvas (width, height ↦ [Tilted degrees (width / 2.0, height / 2.0)
+              (Plate (Rect 0.0 0.0 width height) (same 6.4) (Solid t.surface)
+                  ∷ shown_in album (picture_key hash thumb_edge)
+                      (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4
+                  ⧺ [Traced (rounded width height 6.4 0.5) (Drawn (Pen 1.0 Butt Round))
+                      (Solid t.line)])])})
+
+shown_in : Album × Text × Rect × Fit × F64 → List Mark
+  album, key, place, fit, radius ↦ shot_at album key ▷ (
+      Some (Got photo _) ↦ [Shown photo place fit radius];
+      _                  ↦ [])
+
+opening : Text × ℤ × Element Message → Element Message
+  hash, edge, element ↦ pressing element (Enlarged (Some (picture_key hash edge)))
+
+lone : Tones × Album × Text → Element Message
+  t, album, hash ↦ framed t album key (sized (shape_of album key) 240.0 320.0) 20.0
+      where key = picture_key hash wide_edge
+
+pictured : Tones × Album × Text → Element Message
+  t, album, hash ↦ framed t album key (sized (larger_shape album key) 576.0 480.0) 8.0
+      where key = picture_key hash wide_edge
+
+larger_shape : Album × Text → F64
+  album, key ↦ shot_at album key ▷ (Some (Got _ _) ↦ shape_of album key; _ ↦ 16.0 / 9.0)
+
+shape_of : Album × Text → F64
+  album, key ↦ shot_at album key ▷ (
+      Some (Got photo _) ↦ float photo.width / float photo.height;
+      _                  ↦ 1.0)
+
+sized : F64 × F64 × F64 → F64 × F64
+  shape, widest, tallest ↦ (wide, wide / shape)   where wide = minimum widest (tallest * shape)
+
+framed : Tones × Album × Text × (F64 × F64) × F64 → Element Message
+  t, album, key, (wide, tall), radius ↦ shot_at album key ▷ (
+      Some (Got photo is_opaque) ↦ pressing
+          (whole_picture wide tall (width, height ↦
+              Shown photo (Rect 0.0 0.0 width height) Contained (is_opaque ▷ (
+                  True  ↦ radius;
+                  False ↦ 0.0))
+                  ∷ (is_opaque ▷ (
+                      True  ↦ [Traced (rounded width height radius 0.5)
+                          (Drawn (Pen 1.0 Butt Round)) (Solid t.line)];
+                      False ↦ []))))
+          (Enlarged (Some key));
+      Some Missed ↦ box
+          (column {
+              width = Pixels wide,
+              height = Pixels tall,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [
+              behind (width, height ↦ [
+                  Plate (Rect 0.0 0.0 width height) (same radius) (Solid t.surface),
+                  Traced (rounded width height radius 0.5) (Drawn (Pen 1.0 Butt Round))
+                      (Solid t.line)]),
+              icon icons.file_off 20.0 t.muted,
+              (phrase "Couldn’t load image" (words.within words.label t.muted)) {
+                  frame = frame {margin = Sides none (Pixels 8.0) none (Pixels 8.0)}},
+              button t Neutral "Try again" True (Redeveloped key)];
+      _ ↦ whole_picture wide tall (width, height ↦
+          [Plate (Rect 0.0 0.0 width height) (same radius) (Solid t.surface)]))
+
+whole_picture : F64 × F64 × (F64 × F64 → List Mark) → Element Message
+  wide, tall, marks ↦
+      (box (frame {width = Pixels wide, height = Pixels tall, shrink = 0.0}) []) {
+          content = Canvas marks}

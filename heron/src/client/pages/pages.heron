@@ -1,4 +1,5 @@
-gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, step
+gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, step, stirred, renewed,
+    struck, ticked
 
 use client/forge/book (Book)
 use client/pages/usage/state as usage
@@ -39,6 +40,10 @@ left : Pages × Book × ℤ × Page → Pages × List PageErrand
   pages, book, now, Marketplace  ↦ step pages book now (ToMarketplace marketplace.Left)
   pages, book, now, Settings     ↦ step pages book now (ToSettings settings.Left)
 
+ticked : Pages × Book × ℤ × Page → Pages × List PageErrand
+  pages, book, now, Usage  ↦ step pages book now (ToUsage usage.Ticked)
+  pages, _, _, _           ↦ (pages, [])
+
 step : Pages × Book × ℤ × PageMessage → Pages × List PageErrand
   pages, book, now, ToUsage message        ↦ usage.step pages.usage book now message
       ▷ ((usage, errands) ↦ (pages {usage}, map errands (errand ↦ ForUsage errand)))
@@ -49,3 +54,15 @@ step : Pages × Book × ℤ × PageMessage → Pages × List PageErrand
           (pages {marketplace}, map errands (errand ↦ ForMarketplace errand)))
   pages, book, now, ToSettings message     ↦ settings.step pages.settings book now message
       ▷ ((settings, errands) ↦ (pages {settings}, map errands (errand ↦ ForSettings errand)))
+
+stirred : Pages × Book × ℤ × Text → Pages × List PageErrand
+  pages, book, now, key ↦ step pages book now (ToMarketplace (marketplace.Stirred key))
+
+renewed : Pages × Book × ℤ → Pages × List PageErrand
+  pages, book, now ↦ step pages book now (ToMarketplace marketplace.Reloaded)
+
+struck : Pages × Page × Text → Maybe PageMessage
+  pages, Marketplace, key  ↦ marketplace.struck pages.marketplace key ▷ (
+      Some message ↦ Some (ToMarketplace message);
+      None         ↦ None)
+  _, _, _                  ↦ None

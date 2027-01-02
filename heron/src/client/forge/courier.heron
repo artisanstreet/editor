@@ -9,7 +9,12 @@ use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/engines (engine_cards)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
-use client/pages/errands (Fetching, page_fetched)
+use client/pages/errands (Turning, page_fetched)
+use client/limits (metered_from)
+use client/forge/pictures (shot_of, badge_from)
+use client/enclosures (Enclosure)
+use client/forge/parcels (Enclosing, load_of)
+use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
 use client/forge/link (Link, Linking, asked, listening, sent)
 use json (read)
@@ -27,8 +32,8 @@ Errand = Load
        ⊎ Open Text
        ⊎ Older Text ℤ
        ⊎ Fetch Text WorkSpan
-       ⊎ Say {thread : Text, text : Text, config : Maybe Config}
-       ⊎ Begin {project : Text, config : Config, text : Text}
+       ⊎ Say {thread : Text, text : Text, images : List Text, config : Maybe Config}
+       ⊎ Begin {project : Text, config : Config, text : Text, images : List Text}
        ⊎ Halt Text
        ⊎ Settle Text Verdict
        ⊎ LookUp Text
@@ -42,18 +47,34 @@ Errand = Load
        ⊎ Found Text
        ⊎ Keep Config
        ⊎ Beat ℤ
+       ⊎ MoveTo Text
+       ⊎ Browse Text
+       ⊎ PutOnBoard Text
+       ⊎ Rest Text
+       ⊎ Locate {path : Text, folder : Maybe Text}
+       ⊎ Reveal Text
+       ⊎ Develop Text
+       ⊎ Identify Text
+       ⊎ PickAttachments
+       ⊎ Enclose Text Enclosure
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Fetching, Naming, now, sleep
+ports Couriering = Linking, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
 
-Post M = Post {link : Link, news : Mailbox M, told : News → M, paged : PageMessage → M}
+Post M = Post {
+    folder : Text,
+    link : Link,
+    news : Mailbox M,
+    told : News → M,
+    paged : PageMessage → M}
 Watch  = Watch {
     since : ℤ,
     thread : Maybe Text,
     running : Maybe (Running 𝟙),
     beat : Maybe (Running 𝟙),
-    search : Maybe (Running 𝟙)}
+    search : Maybe (Running 𝟙),
+    rest : Maybe (Running 𝟙)}
 
 silence = 35000
 
@@ -61,10 +82,10 @@ page_size = 60
 
 most_work = 200
 
-couriered : ∀ M. Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
+couriered : ∀ M. Text × Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
     needs Couriering
-  link, errands, news, told, paged ⇒
-    ⇒ tended (Post link news told paged) errands (Watch 0 None None None None)
+  folder, link, errands, news, told, paged ⇒
+    ⇒ tended (Post folder link news told paged) errands (Watch 0 None None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -96,6 +117,10 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.search
     line ← start (searched desk query)
     ! watch {search = Some line}
+  desk, Rest key, watch ⇒
+    ← stopped watch.rest
+    line ← start (rested desk key)
+    ! watch {rest = Some line}
   desk, ForPage errand, watch ⇒
     _ ← start (turned_page desk errand)
     ! watch
@@ -105,7 +130,8 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
 
 turned_page : ∀ M. Post M × PageErrand → Task 𝟙 needs Couriering
   desk, errand ⇒
-    messages ← page_fetched desk.link (message ↦ post desk.news (desk.paged message)) errand
+    messages ←
+        page_fetched desk.folder desk.link (message ↦ post desk.news (desk.paged message)) errand
     ⇒ each_told desk messages
 
 each_told : ∀ M. Post M × List PageMessage → Task 𝟙
@@ -113,6 +139,13 @@ each_told : ∀ M. Post M × List PageMessage → Task 𝟙
   desk, message ∷ rest  ⇒
     ← post desk.news (desk.paged message)
     ⇒ each_told desk rest
+
+copied_pause = 1500
+
+rested : ∀ M. Post M × Text → Task 𝟙 needs Couriering
+  desk, key ⇒
+    ← copied_pause @ sleep
+    ⇒ tell desk (Rested key)
 
 search_pause = 200
 
@@ -194,16 +227,17 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Fetch thread span ⇒
     value ← asked desk.link (work_path thread span)
     ! page_from value ▷ (page ↦ Some (Fetched thread span page); ✗ Unfit path why ✗ unfit path why)
-  desk, Say thread text config ⇒
+  desk, Say thread text images config ⇒
     id ← fresh_id ()
-    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text config)
+    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text images config)
     ! None
-  desk, Begin project config text ⇒
+  desk, Begin project config text images ⇒
     thread ← fresh_id ()
     _      ← sent desk.link "POST" "/threads"
         (encoded (NewThread thread project config None None None) shape message_styles)
     id     ← fresh_id ()
-    _      ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text None)
+    _      ←
+        sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text images None)
     ! Some (Made thread)
   desk, Halt thread ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
@@ -225,13 +259,25 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     ! None
   desk, Survey ⇒
     value ← asked desk.link "/engines?compact=true"
-    ! Some (Surveyed (offers_from value) (engine_cards value))
+    ! Some (Surveyed (offers_from value) (engine_cards value) (metered_from value))
   desk, Found path ⇒
     id    ← fresh_id ()
     value ← sent desk.link "POST" "/projects" (Obj [("id", Str id), ("path", Str path)])
     ! decoded value shape thread_styles ▷ (
         project        ↦ Some (Settled project);
         ✗ Unfit at why ✗ unfit at why)
+  desk, Locate path folder ⇒
+    found ← located desk.link path folder
+    ! Some found
+  desk, Develop key ⇒
+    shot ← shot_of desk.link key
+    ! Some (Developed key shot)
+  desk, Identify project ⇒
+    badge ← badge_from desk.link project
+    ! Some (Identified project badge)
+  desk, Enclose place one ⇒
+    load ← load_of desk.link one
+    ! Some (Enclosed place one.id load)
   desk, Keep config ⇒
     _ ← sent desk.link "PUT" ("/engines/" ⧺ engine_name config.engine ⧺ "/model-config")
         (encoded config shape message_styles)
@@ -246,8 +292,8 @@ amended : Text × Amendment → Text × Text × Json
       Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
       where path = "/threads/" ⧺ thread
 
-message : Text × Text × Maybe Config → Json
-  id, text, config ↦ message_json (SendMessage id text [] config None Queue)
+message : Text × Text × List Text × Maybe Config → Json
+  id, text, images, config ↦ message_json (SendMessage id text images config None Queue)
 
 watched : ∀ M. Post M × Watch → Task Watch needs Couriering
   desk, watch ⇒

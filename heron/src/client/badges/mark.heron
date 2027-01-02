@@ -1,0 +1,23 @@
+gives project_mark
+
+use client/album (Badge)
+use client/badges/logos (logo_of)
+use client/icons as icons
+use client/icons (icon, whole)
+use client/theme (Mode, Tones)
+use element (Element, Content, Mark, box)
+use geometry (Rect)
+use layout (Length, Frame, frame)
+use photo (Photo, Fit)
+
+project_mark : ∀ M. Tones × Maybe Badge × F64 → Element M
+  t, None, size        ↦ icon icons.folder size t.muted
+  t, Some badge, size  ↦ (t.mode ▷ (Light ↦ badge.light; Dark ↦ badge.dark)) ▷ (
+      Some photo ↦ framed photo size;
+      None       ↦ badge.is_repository ▷ (
+          True  ↦ whole (logo_of t.mode badge.host) size;
+          False ↦ icon icons.folder size t.muted))
+
+framed : ∀ M. Photo × F64 → Element M
+  photo, size ↦ (box (frame {width = Pixels size, height = Pixels size, shrink = 0.0}) []) {
+      content = Canvas (width, height ↦ [Shown photo (Rect 0.0 0.0 width height) Contained 6.4])}

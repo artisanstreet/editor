@@ -1,0 +1,124 @@
+gives hands, ring, category
+
+use client/counting (share)
+use client/meters (highlight, ink_shades)
+use client/theme (Tones, black, veiled, white)
+use colour (Colour, in_bytes)
+use element (Mark)
+use geometry (Point, Rect, still)
+use std/data/list (flat_map, numbered, sum)
+use std/number/elementary (cos, pi, sin)
+use std/number/float (maximum, minimum, show_float)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command)
+use vector/stroke (Cap, Join, Pen)
+
+hands : Tones × List ℤ × ℤ → List Mark
+  t, hours, peak ↦ [Drafted
+      (Drawing {
+          name = "hours " ⧺ join (map hours (n ↦ decimal n)) " ",
+          view = Rect 0.0 0.0 280.0 280.0,
+          contained = True,
+          precision = 16.0,
+          opacity = 1.0,
+          shapes = flat_map (numbered hours) (hour, n ↦ hand t hour n peak)})
+      (Rect 0.0 0.0 280.0 280.0)]
+
+hand : Tones × ℤ × ℤ × ℤ → List Shape
+  _, _, 0, _        ↦ []
+  t, hour, n, peak  ↦ [Shape
+      [
+          Move (at (134.5 + 4.5) top),
+          Line (at (145.5 - 4.5) top),
+          Arc (4.5, r) turn False True (at 145.5 (top + r)),
+          Line (at 145.5 (78.5 - r)),
+          Arc (4.5, r) turn False True (at (145.5 - 4.5) 78.5),
+          Line (at (134.5 + 4.5) 78.5),
+          Arc (4.5, r) turn False True (at 134.5 (78.5 - r)),
+          Line (at 134.5 (top + r)),
+          Arc (4.5, r) turn False True (at (134.5 + 4.5) top),
+          Close]
+      (Filled False)
+      (Along (at 134.5 top) (at 145.5 top)
+          (ink_shades (n = peak ▷ (True ↦ highlight; False ↦ t.text))) still)
+      still]
+      where long = maximum 1.0 (share n peak * 72.0),
+            top  = 78.5 - long,
+            r    = minimum 4.5 (long * 0.5),
+            turn = float hour * pi / 12.0,
+            at   = (x, y ↦ turned turn (x - 140.0) (y - 140.0))
+
+turned : F64 × F64 × F64 → Point
+  turn, x, y ↦ (140.0 + x * cos turn - y * sin turn, 140.0 + x * sin turn + y * cos turn)
+
+category : Tones × ℤ → Colour
+  t, 0  ↦ t.text
+  t, 1  ↦ t.link
+  t, 2  ↦ t.faint
+  t, _  ↦ t.muted
+
+middle = 72.0
+
+around = 58.0
+
+ring : Tones × List ℤ → List Mark
+  t, amounts ↦ [Drafted
+      (Drawing {
+          name = "ring " ⧺ join (map amounts (n ↦ decimal n)) " ",
+          view = Rect 0.0 0.0 144.0 144.0,
+          contained = True,
+          precision = 16.0,
+          opacity = 1.0,
+          shapes = [hoop around 26.0 (Flat (in_bytes t.frame))]
+              ⧺ slices t (numbered amounts) (sum amounts) 0.0
+              ⧺ [
+                  hoop around 22.0 glass,
+                  hoop around 22.0 (reflection around),
+                  hoop 68.0 1.0 (reflection 68.0)]})
+      (Rect 0.0 0.0 144.0 144.0)]
+
+slices : Tones × List (ℤ × ℤ) × ℤ × F64 → List Shape
+  _, [], _, _                        ↦ []
+  t, (n, amount) ∷ rest, all, start  ↦ slice t n start long ⧺ slices t rest all (start + long)
+      where long = 2.0 * pi * around * share amount all
+
+slice : Tones × ℤ × F64 × F64 → List Shape
+  _, _, _, long      ↦ []   when long ≤ 0.0
+  t, n, start, long  ↦ [Shape
+      (arc (start / around) ((start + long - minimum 2.0 (long * 0.05)) / around))
+      (Drawn (Pen 22.0 Butt (Miter 4.0))) (Flat (in_bytes (category t n))) still]
+
+arc : F64 × F64 → List Command
+  from, until ↦ [Move (on from), Arc (around, around) 0.0 (until - from > pi) True (on until)]
+      where on = (turn ↦ (middle + around * sin turn, middle - around * cos turn))
+
+hoop : F64 × F64 × Brush → Shape
+  r, thick, brush ↦ Shape
+      [
+          Move (middle + r, middle),
+          Arc (r, r) 0.0 False True (middle - r, middle),
+          Arc (r, r) 0.0 False True (middle + r, middle),
+          Close]
+      (Drawn (Pen thick Butt (Miter 4.0))) brush still
+
+glass : Brush = Radiant (middle, middle) (middle, middle) 69.0
+    [
+        Step 0.68 (veiled black 0.52),
+        Step 0.71 (veiled black 0.16),
+        Step 0.77 (veiled black 0.02),
+        Step 0.88 (veiled white 0.08),
+        Step 0.94 (veiled white 0.3),
+        Step 0.97 (veiled white 0.04),
+        Step 1.0 (veiled black 0.42)]
+    still
+
+reflection : F64 → Brush
+  r ↦ Along (middle - r, middle - r) (middle - r + 0.9 * r, middle + r)
+      [
+          Step 0.0 (veiled white 0.68),
+          Step 0.39 (veiled white 0.12),
+          Step 0.4 (veiled white 0.0),
+          Step 0.82 (veiled black 0.12),
+          Step 1.0 (veiled white 0.22)]
+      still

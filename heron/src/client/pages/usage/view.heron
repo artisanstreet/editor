@@ -1,10 +1,41 @@
 gives view
 
-use client/pages/frame (sheet)
+use client/pages/frame (open_sheet)
+use client/pages/usage/accounts (accounts)
+use client/pages/usage/report (report)
+use client/pages/usage/state (UsageState, History)
+use client/pages/usage/story (Story)
+use client/parts (below)
 use client/state (State, Message)
 use client/theme (Tones)
 use client/words as words
-use element (Element, phrase)
+use element (Element, Lettering, phrase)
+use text/paragraph (Flowing)
 
 view : Tones × State → Element Message
-  t, _ ↦ sheet t "usage" [phrase "Usage" words.heading]
+  t, state ↦ open_sheet t "usage"
+      (phrase "Usage" words.heading ∷ told t state state.pages.usage ⧺ accounts t state)
+
+told : Tones × State × UsageState → List (Element Message)
+  t, state, usage ↦ state.book.is_reached ▷ (
+      False ↦ [missing t];
+      True  ↦ (usage.history, usage.story) ▷ (
+          (Waiting, _)    ↦
+              [below 32.0 (phrase "Loading run history…" (words.within words.caption t.muted))];
+          (Missing _, _)  ↦ [missing t];
+          (_, None)       ↦ [];
+          (_, Some story) ↦ story.totals.runs > 0 ▷ (
+              True  ↦ report t story state.book.metered usage.stretch;
+              False ↦ [
+                  below 32.0 (phrase "No tokens reported yet" words.heading),
+                  below 32.0
+                      (phrase "Start a run on a connected computer to see your usage here."
+                          (folded t))])))
+
+folded : Tones → Lettering
+  t ↦ (words.within words.caption t.muted) {flowing = Some Folded}
+
+missing : Tones → Element Message
+  t ↦ below 32.0
+      (phrase "History unavailable on 1 computer. Totals include reporting computers only."
+          (folded t))

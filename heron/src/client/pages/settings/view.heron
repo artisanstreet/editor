@@ -28,7 +28,7 @@ use client/pages/settings/skills/view as skills
 use client/pages/settings/writes (Trouble, troubles)
 use client/parts (full, none, column, filling, growing, at, cover, behind, same, pressing)
 use client/shapes (edged, pane)
-use client/state (State, Message, unreachable)
+use client/state (State, Message)
 use client/theme (Tones, raised, veiled, black)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -298,7 +298,7 @@ sections_of : Tones × State × Place → List (Section (Element Message))
 outage = "Forge isn't reachable right now. This page comes back as soon as it reconnects."
 
 is_away : State → Bool
-  state ↦ state.book.head = 0 ∨ state.trouble = Some unreachable
+  state ↦ ¬ state.book.is_reached
 
 section_view : Tones × Section (Element Message) → Element Message
   t, one ↦ one.title ▷ (

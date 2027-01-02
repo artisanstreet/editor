@@ -1,4 +1,4 @@
-gives Row ⊎, Block ⊎, Fold ⊎, Ailment ⊎, rows_of, missing_work, opens_turn, elapsed
+gives Row ⊎, Block ⊎, Fold ⊎, Origin ⊎, rows_of, missing_work, opens_turn, elapsed
 
 use activity (Category, chain_member, category)
 use api/engine (EngineId)
@@ -6,28 +6,32 @@ use api/page (WorkSpan)
 use api/thread (Run, Continuation, StoredItem, Thread, is_live)
 use api/thread as api
 use client/forge/book (Page, page_rows, live_text, thought_key, status_key)
+use client/talk/bulletins (Bulletin, Recovery, Ailment, notified, compaction_failed)
 use client/talk/requests (Permit, Exchange, permit_of, exchanges_of)
 use client/talk/deeds (Deed, deeds_in, told_deeds, shared_kind, doing)
 use content (Content, inline_text)
-use item (Kind, Status, Phase, NoticeKind, ErrorKind, ServerOrigin)
+use item (ImageSource, Kind, Status, Phase, NoticeKind, Sender, ServerOrigin)
 use std/data/list (any, find_first, last, sorted_by)
 use std/data/map (Map, empty, find, has, put, values)
 use std/text/text (starts_with)
 use text/spacing (trimmed)
 
-Row     = Row {key : Text, gap : F64, block : Block}
-Fold    = Steady ⊎ Shut ⊎ Ajar
-Ailment = Ailment {engine : EngineId, problem : ErrorKind, is_retryable : Bool, why : Text}
-Block   = Prompted Text
-        ⊎ Replied Text
-        ⊎ Headed {turn : Text, title : Text, fold : Fold}
-        ⊎ Acted {kind : Maybe Category, words : Text}
-        ⊎ Ailing Ailment
-        ⊎ Remarked Text
-        ⊎ Tidied Bool
-        ⊎ Waiting Text
-        ⊎ Approving Permit
-        ⊎ Discussed (List Exchange)
+Row    = Row {key : Text, gap : F64, block : Block}
+Fold   = Steady ⊎ Shut ⊎ Ajar
+Origin = Origin {sender : Maybe Sender, is_steer : Bool}
+Block  = Prompted {text : Text, pictures : List Text, origin : Origin}
+       ⊎ Pictured Text
+       ⊎ Replied Text
+       ⊎ Headed {turn : Text, title : Text, fold : Fold}
+       ⊎ Acted {kind : Maybe Category, words : Text}
+       ⊎ Ailing Ailment
+       ⊎ Noticed Bulletin
+       ⊎ PictureLost
+       ⊎ Remarked Text
+       ⊎ Tidied Bool
+       ⊎ Waiting Text
+       ⊎ Approving Permit
+       ⊎ Discussed (List Exchange)
 
 Stage   = Unsure
         ⊎ Thinking
@@ -60,7 +64,7 @@ Setting = Setting {
     work : List WorkSpan,
     roots : Map Text Text,
     turns : Map Text Turn,
-    recovered : List Text,
+    recoveries : Map Text Recovery,
     unfolded : Map Text Bool,
     now : ℤ}
 
@@ -81,7 +85,7 @@ ordered : Page → List Run
 
 setting_of : Thread × Page × Map Text Bool × ℤ → Setting
   thread, page, unfolded, now ↦ Setting items page.work roots
-      (turns_in thread page runs roots (keep known is_counted)) (recovered_in runs roots) unfolded
+      (turns_in thread page runs roots (keep known is_counted)) (recoveries_in runs roots) unfolded
       now
       where known = map (page_rows page) (enlivened page),
             items = keep known is_shown,
@@ -141,14 +145,17 @@ is_opener : Run × ℤ × StoredItem → Bool
       Some id ↦ id = run.id;
       None    ↦ run.continuation = None ∧ item.position > seen ∧ item.position ≤ run.input_cutoff)
 
-recovered_in : List Run × Map Text Text → List Text
-  failed ∷ next ∷ rest, roots  ↦ is_recovery ▷ (
-      True  ↦ failed.id ∷ recovered_in (next ∷ rest) roots;
-      False ↦ recovered_in (next ∷ rest) roots)
-      where is_recovery = next.status = api.Finished
-                ∧ find roots failed.id = find roots next.id
-                ∧ (next.continuation = Some Overloaded ∨ next.continuation = Some LimitReached)
-  _, _                         ↦ []
+recoveries_in : List Run × Map Text Text → Map Text Recovery
+  failed ∷ next ∷ rest, roots  ↦ recoveries_in (next ∷ rest) roots ▷ (later ↦
+      (next.continuation = Some Overloaded ∨ next.continuation = Some LimitReached)
+              ∧ find roots failed.id = find roots next.id
+          ▷ (
+              True  ↦ put later failed.id (next.status ▷ (
+                  api.Running  ↦ Retrying;
+                  api.Finished ↦ Recovered;
+                  _            ↦ find later next.id ▷ (Some further ↦ further; None ↦ Retried)));
+              False ↦ later))
+  _, _                         ↦ empty
 
 turns_in : Thread × Page × List Run × Map Text Text × List StoredItem → Map Text Turn
   thread, page, runs, roots, items ↦ fold runs empty (turns, run ↦
@@ -258,25 +265,39 @@ own_block : Setting × Maybe Text × StoredItem → Maybe Block
 plain_block : Setting × Maybe Text × StoredItem → Maybe Block
   setting, turn, item ↦ item.kind ▷ (
       UserMessage {from_agent = Some _}    ↦ None;
-      UserMessage {text, is_steer}         ↦ is_steer ∧ item.run_id ≠ None ▷ (
+      UserMessage {text, images, is_steer, sender} ↦ is_steer ∧ item.run_id ≠ None ▷ (
           True  ↦ None;
-          False ↦ Some (Prompted (shown text)));
+          False ↦ Some (Prompted (shown text) images (Origin sender is_steer)));
+      Image {blob, source = FromReply}     ↦ Some (Pictured blob);
       Message text Final                   ↦ Some (Replied (shown text));
-      Problem problem message is_retryable ↦
-          any setting.recovered (run ↦ item.run_id = Some run) ▷ (
-              True  ↦ None;
-              False ↦ Some
-                  (Ailing (Ailment (engine_of setting turn) problem is_retryable (shown message))));
-      Notice ProviderWarning text          ↦ Some (Remarked (shown text));
-      Notice ImageUnavailable text         ↦ Some (Remarked (shown text));
-      Notice UnsupportedInput text         ↦ Some (Remarked (shown text));
-      Notice (DiskLow _) text              ↦ Some (Remarked (shown text));
-      Notice (ServerTrouble _) text        ↦ Some (Remarked (shown text));
+      Problem problem message is_retryable ↦ recovery_of setting item ▷ (
+          Some recovery ↦ Some
+              (Ailing (Ailment (engine_of setting turn) problem is_retryable message recovery));
+          None          ↦ None);
+      Notice ImageUnavailable _            ↦ Some PictureLost;
+      Notice kind text                     ↦ is_lost_picture kind text ▷ (
+          True  ↦ Some PictureLost;
+          False ↦ notified (engine_of setting turn) kind text ▷ (
+              Some bulletin ↦ Some (Noticed bulletin);
+              None          ↦ None));
       Compaction {switch = _}              ↦ (turn, item.status) ▷ (
           (Some _, Done)    ↦ None;
           (Some _, Running) ↦ None;
+          (_, Failed)       ↦ Some (Noticed compaction_failed);
           _                 ↦ Some (Tidied False));
       _ ↦ None)
+
+recovery_of : Setting × StoredItem → Maybe Recovery
+  setting, item ↦ item.run_id ▷ (
+      Some run ↦ find setting.recoveries run ▷ (
+          Some Recovered ↦ None;
+          Some found     ↦ Some found;
+          None           ↦ Some Failing);
+      None     ↦ Some Failing)
+
+is_lost_picture : NoticeKind × Content → Bool
+  kind, text ↦
+      kind = Info ∧ starts_with (shown text) "The engine made an image that can't be shown: "
 
 engine_of : Setting × Maybe Text → EngineId
   setting, Some id  ↦ find setting.turns id ▷ (Some turn ↦ turn.engine; None ↦ Claude)
@@ -298,13 +319,15 @@ within : Setting × Pass × Maybe Text × StoredItem → Pass
 
 inner_block : StoredItem → Maybe Block
   item ↦ item.kind ▷ (
-      Message text _              ↦ Some (Replied (shown text));
-      Plan {proposal = Some text} ↦ Some (Replied (shown text));
-      Problem _ message _         ↦ Some (Remarked (shown message));
-      Compaction {switch = _}     ↦ Some (Tidied (item.status = Running));
-      UserMessage {text}          ↦ Some (Prompted (shown text));
-      Notice _ text               ↦ Some (Remarked (shown text));
-      _                           ↦ None)
+      Message text _                   ↦ Some (Replied (shown text));
+      Plan {proposal = Some text}      ↦ Some (Replied (shown text));
+      Problem _ message _              ↦ Some (Remarked (shown message));
+      Compaction {switch = _}          ↦ Some (Tidied (item.status = Running));
+      UserMessage {text, images, is_steer, sender} ↦
+          Some (Prompted (shown text) images (Origin sender is_steer));
+      Image {blob, source = FromReply} ↦ Some (Pictured blob);
+      Notice _ text                    ↦ Some (Remarked (shown text));
+      _                                ↦ None)
 
 closed : Setting × Pass → Pass
   _, pass ↦ pass.deeds ▷ (
@@ -409,8 +432,8 @@ gap : Placed × Placed → F64
       (_, Waiting _)            ↦ 32.0;
       (Headed _ _ _, Acted _ _) ↦ 8.0;
       (Headed _ _ _, Replied _) ↦ 8.0;
-      (_, Prompted _)           ↦ is_within ▷ (True ↦ 24.0; False ↦ 32.0);
-      (Prompted _, _)           ↦ 24.0;
+      (_, Prompted _ _ _)       ↦ is_within ▷ (True ↦ 24.0; False ↦ 32.0);
+      (Prompted _ _ _, _)       ↦ 24.0;
       _                         ↦ before.turn ≠ None ∧ next.turn ≠ None ∧ ¬ is_within ▷ (
           True  ↦ 32.0;
           False ↦ 24.0))

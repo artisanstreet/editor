@@ -1,15 +1,87 @@
-gives ComputersState ⊎, ComputersMessage ⊎, ComputersErrand ⊎, first, opened, step
+gives ComputersState ⊎, ComputersMessage ⊎, ComputersErrand ⊎, Standing ⊎, first, opened, step,
+    standing_of
 
-use client/forge/book (Book)
+use client/forge/book (Book, no_book)
+use client/pages/computers/roster (Roster, Computer, Reach, Place, nobody)
+use std/data/map (Map, empty, find, put)
 
-ComputersState   = ComputersState {is_shown : Bool}
-ComputersMessage = Left
-ComputersErrand  = ComputersErrand Text
+Standing         = Online ⊎ Connecting ⊎ Offline ⊎ Beyond ⊎ RelayDisabled
+Contact          = Contact {is_live : Maybe Bool, is_asking : Bool, is_urged : Bool}
+ComputersState   = ComputersState {
+    round : ℤ,
+    roster : Maybe Roster,
+    contacts : Map Text Contact,
+    trouble : Maybe Text}
+ComputersMessage = Left ⊎ Listed ℤ Roster ⊎ Unlisted ℤ Text ⊎ Answered Text Bool ⊎ Connected Text
+ComputersErrand  = ReadRoster {round : ℤ, pause : ℤ} ⊎ Ask {id : Text, place : Place}
 
-first : ComputersState = ComputersState False
+watch_pause = 3000
+
+stranger = Contact None False False
+
+first : ComputersState = ComputersState 0 None empty None
 
 opened : ComputersState × Book → ComputersState × List ComputersErrand
-  state, _ ↦ (state {is_shown = True}, [])
+  state, _ ↦ (state {round = state.round + 1}, [ReadRoster (state.round + 1) 0])
 
 step : ComputersState × Book × ℤ × ComputersMessage → ComputersState × List ComputersErrand
-  state, _, _, Left ↦ (state {is_shown = False}, [])
+  state, _, _, Left                 ↦ (state {round = state.round + 1}, [])
+  state, _, _, Listed round roster  ↦ round = state.round ▷ (
+      True  ↦ asking (state {roster = Some roster, trouble = None}) roster.computers [ReadRoster
+          round watch_pause];
+      False ↦ (state, []))
+  state, _, _, Unlisted round why   ↦ round = state.round ▷ (
+      True  ↦ (state {trouble = Some why}, [ReadRoster round watch_pause]);
+      False ↦ (state, []))
+  state, _, _, Answered id is_live  ↦
+      (state {contacts = put state.contacts id (Contact (Some is_live) False False)}, [])
+  state, _, _, Connected id         ↦ computers_in state ▷ (computers ↦
+      asking (state {contacts = put state.contacts id ((contact_in state id) {is_urged = True})})
+          (keep computers (computer ↦ computer.id = id)) [])
+
+computers_in : ComputersState → List Computer
+  state ↦ state.roster ▷ (Some roster ↦ roster.computers; None ↦ [])
+
+contact_in : ComputersState × Text → Contact
+  state, id ↦ find state.contacts id ▷ (Some contact ↦ contact; None ↦ stranger)
+
+asking : ComputersState × List Computer × List ComputersErrand
+    → ComputersState × List ComputersErrand
+  state, [], errands               ↦ (state, reverse errands)
+  state, computer ∷ rest, errands  ↦ (computer.reach, contact_in state computer.id) ▷ (
+      (Direct place, contact) ↦ contact.is_asking ▷ (
+          True  ↦ asking state rest errands;
+          False ↦ asking
+              (state {contacts = put state.contacts computer.id (contact {is_asking = True})}) rest
+              (Ask computer.id place ∷ errands));
+      _                       ↦ asking state rest errands)
+
+standing_of : ComputersState × Computer → Standing
+  state, computer ↦ (computer.reach, contact_in state computer.id) ▷ (
+      (ThroughRelay, _)             ↦ Beyond;
+      (RelayOff, _)                 ↦ RelayDisabled;
+      (_, Contact _ _ True)         ↦ Connecting;
+      (_, Contact (Some True) _ _)  ↦ Online;
+      (_, Contact (Some False) _ _) ↦ Offline;
+      (_, Contact None _ _)         ↦ Connecting)
+
+attic = Computer "attic" "Attic" (Direct (Place "127.0.0.1:1" "f"))
+
+after : List ComputersMessage → Standing × ℤ
+  messages ↦ fold messages (opened first no_book) ((state, errands), message ↦
+          step state no_book 0 message ▷ ((next, more) ↦ (next, errands ⧺ more)))
+      ▷ ((state, errands) ↦
+          (standing_of state attic, #(keep errands (errand ↦ errand = Ask "attic" place_there))))
+
+place_there = Place "127.0.0.1:1" "f"
+
+here = Listed 1 (Roster [attic] None)
+
+test after from "editor-aqua src/shell/root/computers.rs"
+  [here]  ↦ (Connecting, 1)
+  [here, here]  ↦ (Connecting, 1)
+  [here, Answered "attic" True]                      ↦ (Online, 1)
+  [here, Answered "attic" True, here]                ↦ (Online, 2)
+  [here, Answered "attic" False, here]               ↦ (Offline, 2)
+  [here, Answered "attic" False, Connected "attic"]  ↦ (Connecting, 2)
+  [Left, here]  ↦ (Connecting, 0)

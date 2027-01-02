@@ -1,0 +1,110 @@
+gives bulletin_card, lost_picture, retrial, slab
+
+use api/engine (EngineId, display_name)
+use client/buttons (Weight, button, small)
+use client/icons as icons
+use client/icons (icon)
+use client/models/menu (mark)
+use client/pages/pages (Page)
+use vector/stroke (Pen, Cap, Join)
+use client/parts (full, column, growing, behind, same)
+use client/shapes (edged, rounded)
+use client/state (Message)
+use client/talk/bulletins (Bulletin, Tint, Sign, Recovery, Remedy, Piece)
+use client/theme (Tones, raised)
+use client/words as words
+use colour (Colour)
+use element (Element, Mark, Run, Content, Paint, box, phrase, inherited)
+use flex (Pack)
+use geometry (Rect)
+use layout (Length, Sides, Align, Frame, frame, even, spaced)
+use std/data/list (flat_map)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing, Inking)
+
+slab : Tones → (F64 × F64 → List Mark)
+  t ↦ (width, height ↦
+      Plate (Rect 0.0 0.0 width height) (same 18.4) (raised t t.frame 0.55)
+          ∷ edged t (inset ↦ rounded width height 18.4 inset))
+
+bulletin_card : Tones × Text × Bool × Bulletin → Element Message
+  t, key, is_open, b ↦ box (frame {width = full, padding = even 16.0, gap = Pixels 8.0})
+      ([
+              behind (slab t),
+              signed t b,
+              box (spaced (growing {flow = column.flow}) 4.0)
+                  (phrase b.title (words.label {weight = Some 500, flowing = Some Folded})
+                      ∷ (b.body ▷ ([] ↦ []; pieces ↦ [body t pieces]))
+                      ⧺ (b.names ▷ ([] ↦ []; names ↦ [listed t names]))
+                      ⧺ (is_open ▷ (True ↦ details t b.details; False ↦ []))
+                      ⧺ (b.remedy ▷ (Some remedy ↦ [remedied t remedy]; None ↦ [])))]
+          ⧺ (b.details ▷ (Some _ ↦ [folder t key is_open]; None ↦ [])))
+
+signed : Tones × Bulletin → Element Message
+  t, b ↦ b.sign ▷ (
+      Alert       ↦ icon icons.alert_circle 16.0 ink;
+      Shield      ↦ icon icons.shield_lock 16.0 ink;
+      Mark engine ↦ mark t engine 16.0)
+      where ink = ink_of t b.tint
+
+ink_of : Tones × Tint → Colour
+  t, Alarming  ↦ t.danger
+  t, Warning   ↦ t.warning
+  t, Refusing  ↦ t.refusal
+  t, Usual     ↦ t.text
+
+body : Tones × List Piece → Element Message
+  t, pieces ↦ (box (frame {width = full}) []) {
+      lettering = words.within (words.label {flowing = Some Folded}) t.muted,
+      content = Phrase (map pieces (piece ↦ piece ▷ (
+          Said text   ↦ Run text inherited;
+          Quoted text ↦
+              Run text (words.code {size = None, tall = None, ink = Some (Solid t.text)}))))}
+
+listed : Tones × List Text → Element Message
+  t, names ↦ box (spaced (column {width = full}) 4.0)
+      (map names (name ↦ box (frame {gap = Pixels 8.0}) [
+          phrase "•" (words.within words.label t.muted),
+          box growing [phrase name (words.label {flowing = Some Folded})]]))
+
+details : Tones × Maybe Text → List (Element Message)
+  _, None       ↦ []
+  t, Some text  ↦ [phrase text (words.within (words.label {flowing = Some Folded}) t.text)]
+
+folder : Tones × Text × Bool → Element Message
+  t, key, is_open ↦ small t (is_open ▷ (True ↦ icons.chevron_up; False ↦ icons.chevron_down))
+      (Unfolded key (¬ is_open))
+
+remedied : Tones × Remedy → Element Message
+  t, remedy ↦ box frame [button t Neutral
+      (remedy ▷ (
+          SignIn engine ↦ "Sign in to " ⧺ display_name engine;
+          FixServers    ↦ "Open MCP settings"))
+      True (Visited Settings)]
+
+retrial : Tones × Text × Bool × Recovery × Bulletin → Element Message
+  t, key, is_open, recovery, b ↦ box (spaced (column {width = full}) 8.0)
+      (box (frame {align = Centred, gap = Pixels 8.0})
+              ([
+                      icon icons.refresh 16.0 t.muted,
+                      phrase (recovery ▷ (Retrying ↦ "Retrying the request"; _ ↦ "Request retried"))
+                          ((words.within words.label t.muted) {flowing = Some Folded})]
+                  ⧺ (b.details ▷ (Some _ ↦ [folder t key is_open]; None ↦ [])))
+          ∷ (is_open ▷ (True ↦ details t b.details; False ↦ [])))
+
+lost_picture : Tones → Element Message
+  t ↦ box
+      (spaced
+          (column {
+              width = full,
+              most_width = Pixels 672.0,
+              ratio = Some (16.0 / 9.0),
+              align = Centred,
+              pack = AtMiddle})
+          8.0)
+      [
+          behind (width, height ↦ [
+              Plate (Rect 0.0 0.0 width height) (same 8.0) (Solid t.surface),
+              Traced (rounded width height 8.0 0.5) (Drawn (Pen 1.0 Butt Round)) (Solid t.line)]),
+          icon icons.file_off 20.0 t.muted,
+          phrase "Couldn’t load image" (words.within words.label t.muted)]

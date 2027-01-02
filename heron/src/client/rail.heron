@@ -4,6 +4,8 @@ use api/engine (EngineId)
 use api/thread (Project, Thread)
 use client/forge/book (Book, Standing, sections, all_sections, standing)
 use client/finding (Hit, Span, found_threads, is_finding, pieces, title_of)
+use client/album (badge_of)
+use client/badges/mark (project_mark)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/lamp (lamp)
@@ -181,7 +183,7 @@ shade : Tones × F64 × F64 → Paint
 
 group : Tones × State × Bool × Project × List (Thread × List Span) → List (Element Message)
   t, state, is_later, project, threads ↦ (headed is_later [
-          icon icons.folder 16.0 t.muted,
+          project_mark t (badge_of state.album project.id) 16.0,
           box growing [phrase project.name
               ((words.within words.caption t.muted) {flowing = Some Trimmed})]])
           {turned = Some (at ↦ Turned (AboutProject project.id at False))}

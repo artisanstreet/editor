@@ -2,15 +2,18 @@ gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from,
     turned_to, is_running, sections, all_sections, is_settled, standing, page_rows, first_position,
     live_text, thought_key, status_key
 
+use client/enclosures (Load)
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
 use api/page (ItemsPage, WorkSpan)
 use api/thread (
     Project, Run, StoredItem, Thread, is_live, is_unread, started_by, newest, thread_styles)
 use api/thread as api
+use client/album (Shot, Badge)
 use client/finding (Hit)
 use client/models/browsers (Browsers, browsers_from)
 use client/models/engines (EngineCard, engine_cards)
+use client/limits (Metered, metered_from)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
 use content (inline_text)
@@ -33,6 +36,9 @@ Book     = Book {
     engines : List EngineCard,
     browsers : Browsers,
     forge : Maybe Text,
+    metered : List Metered,
+    is_reached : Bool,
+    computer : Text,
     settings : Json,
     saved : Saved}
 Page     = Page {
@@ -49,16 +55,23 @@ News     = Loaded Book
          ⊎ Earlier Text ItemsPage
          ⊎ Fetched Text WorkSpan ItemsPage
          ⊎ Came Envelope
-         ⊎ Surveyed (List Offer) (List EngineCard)
+         ⊎ Surveyed (List Offer) (List EngineCard) (List Metered)
          ⊎ Made Text
          ⊎ Settled Project
          ⊎ Struck ℤ
          ⊎ Parted Text
          ⊎ Rejoined
+         ⊎ Met Text
          ⊎ Refused Text
          ⊎ Taken Text
          ⊎ Matched Text (List Hit)
          ⊎ TurnedDown Text Text
+         ⊎ Rested Text
+         ⊎ Developed Text Shot
+         ⊎ Enclosed {place : Text, id : ℤ, load : Load}
+         ⊎ Identified Text Badge
+         ⊎ Located Text
+         ⊎ Lost {path : Text, why : Text}
 
 Snapshot = Snapshot {
     head : ℤ,
@@ -72,7 +85,8 @@ Snapshot = Snapshot {
     forge_version : Maybe Text,
     settings : Json}
 
-no_book : Book = Book 0 [] empty empty [] None [] [] Unheard None (Obj []) no_saved
+no_book : Book =
+    Book 0 [] empty empty [] None [] [] Unheard None [] False "This computer" (Obj []) no_saved
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
@@ -99,6 +113,9 @@ book_of : Snapshot → Book
       engines = engine_cards found.engines,
       browsers = browsers_from found.browsers,
       forge = found.forge_version,
+      metered = metered_from found.engines,
+      is_reached = True,
+      computer = no_book.computer,
       settings = found.settings,
       saved = saved_from found.settings}
 
@@ -124,13 +141,16 @@ turned_to : Book × Text → Book
 
 heard : Book × News → Book
   book, news ↦ news ▷ (
-      Loaded fresh             ↦ fresh {page = book.page};
+      Loaded fresh             ↦ fresh {page = book.page, computer = book.computer};
       Opened thread page       ↦ on_page book thread (p ↦
           (filled (p {items = empty, work = []}) page) {has_more = page.more, is_loaded = True});
       Earlier thread page      ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
       Fetched thread span page ↦ on_page book thread (p ↦
           filled (p {work = keep p.work (other ↦ other.first ≠ span.first)}) page);
-      Surveyed offers engines  ↦ book {offers, engines};
+      Surveyed offers engines metered ↦ book {offers, engines, metered};
+      Parted _                 ↦ book {is_reached = False};
+      Rejoined                 ↦ book {is_reached = True};
+      Met computer             ↦ book {computer};
       Came envelope            ↦
           changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;
       _                        ↦ book)
@@ -182,7 +202,9 @@ changed : Book × Change → Book
           offers = fold (offers_from (Arr [status])) book.offers (offers, fresh ↦ map offers (old ↦
               old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old))),
           engines = fold (engine_cards (Arr [status])) book.engines (cards, fresh ↦
-              map cards (old ↦ old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old)))};
+              map cards (old ↦ old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old))),
+          metered = fold (metered_from (Arr [status])) book.metered (all, fresh ↦ map all (old ↦
+              old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old)))};
       BrowsersChanged now _   ↦ book {browsers = browsers_from now};
       _                       ↦ book)
 

@@ -10,10 +10,11 @@ use client/menus (card, line, trigger, edges, fading_name)
 use client/models/offers (
     Offer, Gate, Saved, offered, model_named, chosen_for, gate_words, leads_to_settings)
 use client/models/options (Dial, Choice, dials_of, details, applied, axis_label)
+use client/moving (growing_from)
 use client/parts (full, none, column, growing, at, behind, same, pressing, floating)
 use client/shapes (ridge)
 use client/state (State, Menu, Message)
-use client/theme (Tones, accent, raised, rest_shade, veiled)
+use client/theme (Mode, Tones, accent, raised, rest_shade, veiled)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (
@@ -55,11 +56,14 @@ mark : Tones × EngineId × F64 → Element Message
   t, engine, size ↦ engine ▷ (
       Claude      ↦ whole icons.claude size;
       Codex       ↦ icon icons.openai size t.text;
-      OpenCode    ↦ whole icons.opencode size;
+      OpenCode    ↦ whole (t.mode ▷ (Dark ↦ icons.opencode; Light ↦ icons.opencode_light)) size;
       Antigravity ↦ whole icons.antigravity size)
 
+rising : Element Message → Element Message
+  element ↦ growing_from (0.0, 1.0) (floating element)
+
 models_menu : Tones × State × Maybe Config → Element Message
-  t, state, config ↦ floating
+  t, state, config ↦ rising
       (card t t.sheet 232.0 corner
           (frame {
               pinned = Some (Sides (Pixels 4.0) Auto Auto (Pixels 40.0)),
@@ -174,7 +178,7 @@ model_row : Tones × State × Maybe Config × EngineId × Model → Element Mess
 dials : Tones × State × EngineId × Model × Config → List (Element Message)
   t, state, engine, model, config ↦ all ▷ (
       [] ↦ [];
-      _  ↦ [floating
+      _  ↦ [rising
           (card t t.sheet 216.0 corner (frame {pinned = Some (Sides (Pixels 229.0) none Auto Auto)})
               (map all (dial ↦ dial_row t state engine model config dial)))])
       where all = dials_of model config state.book.saved.rules state.book.saved.is_curated
@@ -201,7 +205,7 @@ with_padding : Element Message → Element Message
       frame = element.frame {gap = Pixels 6.0, padding = Sides (Pixels 8.0) none (Pixels 8.0) none}}
 
 choices : Tones × Config × Dial → Element Message
-  t, config, dial ↦ floating
+  t, config, dial ↦ rising
       (card t t.sheet 160.0 corner
           (frame {pinned = Some (Sides (Pixels 48.0) (Pixels 34.0) Auto Auto)})
           (map dial.choices ((choice, is_on) ↦

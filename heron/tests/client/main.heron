@@ -5,6 +5,12 @@ use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turne
 use client/finding (hits_from)
 use client/forge/courier (Errand)
 use client/owner (Owner)
+use client/pages/computers/roster as roster
+use client/pages/computers/roster (Roster, Computer, Reach)
+use client/pages/computers/state (ComputersMessage)
+use client/pages/marketplace/catalog (catalog_from, listings_from)
+use client/pages/marketplace/state as market
+use client/pages/pages (Page, PageMessage)
 use client/program (Connecting, connected, editor)
 use client/shell (view)
 use api/engine (EngineId)
@@ -13,11 +19,15 @@ use client/models/offers (chosen_for)
 use content (Rows)
 use item (Decision, Status)
 use models/rules (Axis)
+use client/pages/pages (Page, PageMessage)
+use client/pages/usage/history (buckets_from)
+use client/pages/usage/state as usage
+use std/time/zone (utc, zone_from_bytes)
 use client/state (State, Place, Menu, Message, first, step, config_here, asked_here, sheet_of)
 use json (read)
 use plan (Kind)
 use screen (Room, still)
-use session (refreshed, nearing)
+use session (Stroke, refreshed, nearing)
 use session as session
 use geometry (Point)
 use editing (Edit)
@@ -28,7 +38,7 @@ use std/data/map (values)
 use std/format/json (Json)
 use std/number/float (read_float)
 use std/number/integer (whole)
-use std/text/text (split_once)
+use std/text/text (split, split_once)
 use text/typesetter (Source)
 
 ports Rehearsing = Staging, Connecting, read_bytes, write_bytes, print, now, sleep
@@ -43,6 +53,7 @@ main : List Text → Task 𝟙 ✗ Text needs Rehearsing
     state   ← remembered folder thread
     room    = Room (amount width) (amount height) (amount scale)
     live    ← played (Post errands news sources) steps (session.Live state still room None)
+    live    ← touched (Post errands news sources) [session.Beaten 0.0, session.Beaten 1.0e6] live
     ⇒ drawn sources live place
   "live" ∷ fonts ∷ folder ∷ steps ⇒
     sources   ← typefaces fonts
@@ -96,6 +107,25 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
     ! live {state}
   desk, ("owner", name), live ⇒
     state ← stepped desk live.state (Owned (Owner name (Some "capture@example.invalid")))
+    ! live {state}
+  desk, ("key", name), live ⇒
+    ⇒ touched desk [session.Struck (Stroke name False False False False) None] live
+  desk, ("catalog", place), live ⇒
+    found ← kept_file place
+    state ← each_step desk
+        [
+            Visited Marketplace,
+            Paged (ToMarketplace (market.Admitted True)),
+            Paged (ToMarketplace (market.Listed 1 (catalog_from found ▷ (✗ _ ↦ []))))]
+        live.state
+    ! live {state}
+  desk, ("listings", place), live ⇒
+    found ← kept_file place
+    state ← stepped desk live.state
+        (Paged
+            (ToMarketplace
+                (market.Matched live.state.pages.marketplace.search
+                    (listings_from found ▷ (✗ _ ↦ [])))))
     ! live {state}
   desk, ("twice", at), live ⇒
     ⇒ touched desk [session.PointerDown (spot at) 2 False, session.PointerUp (spot at)] live
@@ -152,10 +182,29 @@ with_step : Post × session.Live State × Message → Task (session.Live State) 
     state ← stepped desk live.state message
     ! live {state}
 
+answering : Post × Maybe Text × List EngineId × State → Task State needs Rehearsing
+  _, _, [], state                  ⇒ ! state
+  desk, why, engine ∷ rest, state  ⇒
+    state ← stepped desk state (Paged (ToUsage (usage.Refreshed engine why)))
+    ⇒ answering desk why rest state
+
 performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehearsing
   desk, ("wait", time), state ⇒
     from ← () @ now
     ⇒ waited desk (from + whole time ▷ (n ↦ n; ✗ _ ↦ 0)) state
+  desk, ("clock", time), state     ⇒ ⇒ stepped desk state (Heard (Struck (whole time ▷ (
+      n   ↦ n;
+      ✗ _ ↦ 0))))
+  desk, ("computer", name), state  ⇒ ⇒ stepped desk state (Heard (Met name))
+  desk, ("visit", "usage"), state  ⇒ ⇒ stepped desk state (Visited Usage)
+  desk, ("tokens", place), state   ⇒
+    rows ← kept_file place
+    zone ← "/etc/localtime" @ read_bytes ▷ (✗ _ ✗ "no time zone")
+    ⇒ stepped desk state
+        (Paged (ToUsage (usage.Counted (zone_from_bytes zone ▷ (✗ _ ↦ utc)) (buckets_from rows))))
+  desk, ("uncounted", why), state    ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
+  desk, ("refreshed", why), state    ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
+      state.pages.usage.refreshing state
   desk, ("open", title), state       ⇒ ⇒ opening desk title state
   desk, ("type", text), state        ⇒ ⇒ stepped desk state (Wrote text)
   desk, ("unfold", turn), state      ⇒ ⇒ stepped desk state (Unfolded turn True)
@@ -176,9 +225,38 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   desk, ("allow", _), state          ⇒ ⇒ ruled desk state AllowOnce
   desk, ("deny", _), state           ⇒ ⇒ ruled desk state DenyOnce
   desk, ("send", _), state           ⇒ ⇒ stepped desk state Submitted
+  desk, ("loading", _), state        ⇒
+      ⇒ each_step desk [Visited Marketplace, Paged (ToMarketplace (market.Admitted True))] state
+  desk, ("unlisted", why), state     ⇒
+      ⇒ stepped desk state (Paged (ToMarketplace (market.Unlisted 1 why)))
+  desk, ("missed", why), state       ⇒ ⇒ stepped desk state
+      (Paged (ToMarketplace (market.Unmatched state.pages.marketplace.search why)))
+  desk, ("barred", _), state         ⇒
+      ⇒ each_step desk [Visited Marketplace, Paged (ToMarketplace (market.Admitted False))] state
+  desk, ("theme", name), state       ⇒ ⇒ stepped desk state (Preferred (Obj [("theme", Str name)]))
+  desk, ("roster", names), state     ⇒
+      ⇒ each_step desk (roster_told (keep (split names ",") (name ↦ name ≠ ""))) state
   desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
   desk, ("stop", _), state           ⇒ ⇒ stepped desk state Halted
   _, (name, _), _                    ⇒ ✗ ("there is no step called " ⧺ name)
+
+roster_told : List Text → List Message
+  names ↦ [
+          Visited Computers,
+          Paged
+              (ToComputers
+                  (Listed 1
+                      (Roster
+                          (map named (pair ↦ Computer (one pair) (one pair) (two pair ▷ (
+                              "relay" ↦ ThroughRelay;
+                              "off"   ↦ RelayOff;
+                              _       ↦ Direct (roster.Place "127.0.0.1:1" "")))))
+                          (Some "Forge"))))]
+      ⧺ map (keep named (pair ↦ two pair = "online" ∨ two pair = "offline")) (pair ↦
+          Paged (ToComputers (Answered (one pair) (two pair = "online"))))
+      where named = map names (name ↦ split_once name "=" ▷ (Some both ↦ both; None ↦ (name, ""))),
+            one   = ((name, _) ↦ name),
+            two   = ((_, standing) ↦ standing)
 
 option_at : State × ℤ → Message
   state, number ↦ asked_here state ▷ (
