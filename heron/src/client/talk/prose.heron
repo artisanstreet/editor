@@ -7,6 +7,9 @@ use client/reply (Cell, Edge, Passage, code_of, passages)
 use client/shapes (edged, rounded)
 use client/state (State, Menu, Message)
 use client/talk/code/colours (strokes_in)
+use client/talk/rich/diagram/scene (Scene)
+use client/talk/rich/diagram/view (diagram_view)
+use client/talk/rich/handling (Handling)
 use client/talk/rich/fence (Fence, fence_of)
 use client/talk/rich/media/embeds (embeds_view)
 use client/talk/rich/view (block_view, broken_view, pending_view)
@@ -71,6 +74,7 @@ body : Tones × State × Text × Text × Passage → Element Message
 fenced : Tones × State × Text × Text × Edge × Text → Element Message
   t, state, item, key, edge, text ↦ fence_of language is_closed text ▷ (
       Ordinary        ↦ source;
+      Sketched scene  ↦ diagram_card t state.handling key scene;
       Pending kind    ↦ pending_view t kind;
       Ready envelope  ↦ block_view t state item key envelope;
       Broken kind why ↦ broken_view t state.handling key kind why source)
@@ -100,6 +104,13 @@ talked : Frame × Inline → Element Message
       content = Phrase said.runs,
       leads = (byte ↦ led_by said.targets (target ↦ Followed target) byte),
       turns = (byte, at ↦ led_by said.tints (value ↦ Turned (AboutTint value at)) byte)}
+
+diagram_card : Tones × Handling × Text × Scene → Element Message
+  t, handling, key, scene ↦ box (growing {padding = even 8.0}) [
+      behind (width, height ↦
+          Plate (Rect 0.0 0.0 width height) (same 10.4) (raised t t.frame 1.0)
+              ∷ edged t (inset ↦ rounded width height 10.4 inset)),
+      diagram_view t handling key scene]
 
 block : Tones × Bool × Text × Maybe Text × Text → Element Message
   t, is_copied, key, language, text ↦ box (growing {padding = even 8.0}) [
