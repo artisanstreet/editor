@@ -1,0 +1,140 @@
+gives Domain ⊎, Ticks ⊎, domain, domain_of, span_of, contains, fraction, fraction_down, value_at,
+    nice_step, nice_ticks, ticks_within, sharpest
+
+use std/data/list (range, sorted_by)
+use std/number/float (is_finite, magnitude, maximum, minimum)
+use std/number/elementary (log10, pow)
+
+Domain = Domain {low : F64, high : F64}
+Ticks  = Ticks {domain : Domain, values : List F64}
+
+largest = 1.7976931348623157e308
+
+domain : F64 × F64 → Domain
+  a, b ↦ high - low > maximum (maximum (magnitude low) (magnitude high)) 1.0 * 1.0e-12 ▷ (
+      True  ↦ Domain low high;
+      False ↦ Domain (maximum (low - pad) (-largest)) (minimum (high + pad) largest))
+      where low  = minimum a b,
+            high = maximum a b,
+            pad  = magnitude low > 0.0 ▷ (True ↦ magnitude low * 0.1; False ↦ 1.0)
+
+domain_of : List F64 → Maybe Domain
+  sizes ↦ keep sizes is_finite ▷ (
+      first ∷ rest ↦ fold rest (first, first) ((low, high), size ↦
+              (minimum low size, maximum high size))
+          ▷ ((low, high) ↦ Some (domain low high));
+      []           ↦ None)
+
+span_of : Domain → F64
+  d ↦ d.high - d.low
+
+contains : Domain × F64 → Bool
+  d, size ↦ size ≥ d.low ∧ size ≤ d.high
+
+fraction : Domain × F64 → F64
+  d, size ↦ is_finite (span_of d) ▷ (
+      True  ↦ (size - d.low) / span_of d;
+      False ↦ (size * 0.5 - d.low * 0.5) / (d.high * 0.5 - d.low * 0.5))
+
+fraction_down : Domain × F64 → F64
+  d, size ↦ 1.0 - fraction d size
+
+value_at : Domain × F64 → F64
+  d, share ↦ is_finite (span_of d) ▷ (
+      True  ↦ share * span_of d + d.low;
+      False ↦ share * d.high + (1.0 - share) * d.low)
+
+nice_step : F64 → F64
+  raw  ↦ 1.0   when ¬ is_finite raw ∨ raw ≤ 0.0
+  raw  ↦ nice (raw / base) * base   where base = pow 10.0 (floor (log10 raw))
+
+nice : F64 → F64
+  share  ↦ 1.0   when share ≤ 1.0
+  share  ↦ 2.0   when share ≤ 2.0
+  share  ↦ 5.0   when share ≤ 5.0
+  _      ↦ 10.0
+
+nice_ticks : Domain × ℤ × Bool × Bool → Ticks
+  d, count, keeps_low, keeps_high ↦ is_finite (span_of d) ∧ is_finite step ▷ (
+      False ↦ Ticks d (map (range 0 count) (n ↦ value_at d (float n / float count)));
+      True  ↦ Ticks wide (stepped wide step (ceiling (wide.low / step)) 0))
+      where step = nice_step (span_of d / float count),
+            wide = domain
+                (keeps_low ▷ (
+                    True  ↦ d.low;
+                    False ↦ maximum (floor (d.low / step) * step) (-largest)))
+                (keeps_high ▷ (
+                    True  ↦ d.high;
+                    False ↦ minimum (ceiling (d.high / step) * step) largest))
+
+stepped : Domain × F64 × F64 × ℤ → List F64
+  shrinks _, _, _, n ↦ 201 - n
+  d, step, first, n  ↦ settled value step ∷ stepped d step first (n + 1)
+      when n ≤ 200 ∧ is_finite value ∧ value ≤ d.high + step * 1.0e-9
+      where value = (first + float n) * step
+  _, _, _, _         ↦ []
+
+settled : F64 × F64 → F64
+  value, step ↦ magnitude value < step * 1.0e-9 ▷ (
+      True  ↦ 0.0;
+      False ↦ floor (value / step + 0.5) * step)
+
+ticks_within : Domain × ℤ → Ticks
+  d, count ↦ nice_ticks d count True True
+
+Seen A   = Seen {n : ℤ, one : A, a : F64, b : F64}
+Column A = Column {
+    at : ℤ,
+    first : Seen A,
+    low_a : Seen A,
+    high_a : Seen A,
+    low_b : Seen A,
+    high_b : Seen A,
+    last : Seen A}
+Sweep A  = Sweep {n : ℤ, open : Maybe (Column A), done : List A}
+
+sharpest : ∀ A. List A × (A → ℤ × F64 × F64) → List A
+  all, place ↦ fold all (Sweep 0 None []) (sweep, one ↦ swept sweep one (place one)) ▷ (sweep ↦
+      reverse (closed sweep))
+
+swept : ∀ A. Sweep A × A × (ℤ × F64 × F64) → Sweep A
+  sweep, one, (at, a, b) ↦ sweep.open ▷ (
+      Some column ↦ column.at = at ▷ (
+          True  ↦ sweep {n = sweep.n + 1, open = Some (widened column seen)};
+          False ↦ Sweep (sweep.n + 1) (Some begun) (closed sweep));
+      None        ↦ sweep {n = sweep.n + 1, open = Some begun})
+      where seen  = Seen sweep.n one a b,
+            begun = Column at seen seen seen seen seen seen
+
+widened : ∀ A. Column A × Seen A → Column A
+  c, s ↦ c {
+      low_a = s.a < c.low_a.a ▷ (True ↦ s; False ↦ c.low_a),
+      high_a = s.a > c.high_a.a ▷ (True ↦ s; False ↦ c.high_a),
+      low_b = s.b < c.low_b.b ▷ (True ↦ s; False ↦ c.low_b),
+      high_b = s.b > c.high_b.b ▷ (True ↦ s; False ↦ c.high_b),
+      last = s}
+
+closed : ∀ A. Sweep A → List A
+  sweep ↦ sweep.open ▷ (
+      Some c ↦ fold
+              (sorted_by [c.first, c.low_a, c.high_a, c.low_b, c.high_b, c.last] (x, y ↦ x.n ≤ y.n))
+              (-1, sweep.done)
+              ((last, done), s ↦ s.n = last ▷ (True ↦ (last, done); False ↦ (s.n, s.one ∷ done)))
+          ▷ ((_, done) ↦ done);
+      None   ↦ sweep.done)
+
+test ticks_over from "editor-ui src/ui/rich/charts/scale.rs, nice_ticks, by hand"
+  (60.0, 230.0)  ↦ [50.0, 100.0, 150.0, 200.0, 250.0]
+  (-8.0, 61.0)   ↦ [-20.0, 0.0, 20.0, 40.0, 60.0, 80.0]
+  (0.0, 100.0)   ↦ [0.0, 20.0, 40.0, 60.0, 80.0, 100.0]
+
+ticks_over : F64 × F64 → List F64
+  low, high ↦ (nice_ticks (domain low high) 5 False False).values
+
+test peaks_of from "editor-ui src/ui/rich/charts/scale.rs, extrema, by hand"
+  [1.0, 5.0, 2.0, 0.0, 3.0, 4.0]  ↦ [1.0, 5.0, 0.0, 4.0]
+  [1.0]  ↦ [1.0]
+  []     ↦ []
+
+peaks_of : List F64 → List F64
+  sizes ↦ sharpest sizes (size ↦ (0, size, size))

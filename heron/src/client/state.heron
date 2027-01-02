@@ -7,6 +7,7 @@ use api/engine (EngineId)
 use api/thread (Config, Thread, is_unread)
 use client/album (Album, Shot, no_album, awaiting, developed, known_as)
 use client/forge/pictures (picture_key)
+use client/talk/rich/handling (BlockMessage, Handling, handled, untouched)
 use client/talk/shots (keys_of, thumb_edge)
 use client/talk/targets (Target)
 use client/asking (
@@ -86,6 +87,7 @@ State   = State {
     enclosures : Map Text (List Enclosure),
     tickets : ℤ,
     zone : Zone,
+    handling : Handling,
     awaited : List Place,
     composer_height : F64}
 Message = Heard News
@@ -136,6 +138,7 @@ Message = Heard News
         ⊎ Enlarged (Maybe Text)
         ⊎ Redeveloped Text
         ⊎ Zoned Zone
+        ⊎ Handled BlockMessage
         ⊎ Composed F64
         ⊎ Attaching
         ⊎ Enclosing (List Origin)
@@ -145,7 +148,7 @@ Message = Heard News
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] 0.0
+    0 utc untouched [] 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -273,6 +276,7 @@ taken : State × Message → State × List Errand
       (text, Some ask) ↦ replied state ask (Typed text);
       (_, None)        ↦ launched state)
   state, Zoned zone             ↦ (state {zone}, [])
+  state, Handled message        ↦ (state {handling = handled state.handling message}, [])
   state, Composed height        ↦ (state {composer_height = height}, [])
   state, Attaching              ↦ (state, [PickAttachments])
   state, Enclosing origins      ↦ enclosing state origins

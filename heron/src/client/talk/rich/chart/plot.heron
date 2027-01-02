@@ -1,0 +1,245 @@
+gives Plot ⊎, Tick ⊎, Flag ⊎, Tail ⊎, Level ⊎, plotted, pointing, spread
+
+use client/talk/rich/amounts (reading, told)
+use client/talk/rich/chart/model (
+    Axis, Chart, Kind, Note, Track, at_or_above, band, nearest, resolved, stacks, tracks, x_domain,
+    x_tick, x_told, y_axis, y_ticks)
+use client/talk/rich/figures (Figure, level, upright)
+use client/talk/rich/scale (
+    Domain, Ticks, contains, domain, fraction, fraction_down, sharpest, ticks_within)
+use client/talk/rich/tile (falling_bar, series)
+use client/theme (Tones, veiled)
+use colour (Colour)
+use element (Paint)
+use geometry (Point)
+use std/data/list (any, flat_map, item, numbered)
+use std/number/float (maximum, minimum)
+
+Tick  = Tick {at : F64, label : Text}
+Flag  = Flag {x : F64, y : F64, is_below : Bool, text : Text, ink : Colour}
+Tail  = Tail {y : F64, text : Text, ink : Colour}
+Level = Level {name : Text, size : F64}
+Plot  = Plot {
+    figures : List Figure,
+    view : Domain,
+    scale : Domain,
+    tracks : List Track,
+    across : List Tick,
+    down : List Tick,
+    flags : List Flag,
+    tails : List Tail}
+Spot  = (F64 × (F64 × F64))
+
+plotted : Tones × Chart × F64 × List ℤ × Maybe Domain × List Level → Plot
+  t, chart, width, hidden, zoom, levels ↦ Plot {
+      figures = flat_map notes ((figures, _) ↦ figures)
+          ⧺ marked t chart view scale (sampled chart view width all)
+          ⧺ map levels (one ↦
+              Path [(0.0, fraction_down scale one.size), (1.0, fraction_down scale one.size)] 1.5
+                  t.warning True),
+      view,
+      scale,
+      tracks = all,
+      across = across_ticks chart view width,
+      down = map ticks.values (size ↦
+          Tick (fraction_down scale size) (reading size (chart.is_shared ▷ (
+              True  ↦ Some "%";
+              False ↦ None)))),
+      flags = flat_map notes ((_, flags) ↦ flags)
+          ⧺ map levels (one ↦
+              Flag 0.0 (fraction_down scale one.size) False
+                  (one.name ⧺ " " ⧺ reading one.size axis.unit) t.warning),
+      tails = tails t chart all view scale axis.unit}
+      where view  = zoom ▷ (Some found ↦ found; None ↦ x_domain chart),
+            all   = tracks chart hidden,
+            axis  = y_axis chart all,
+            ticks = y_ticks chart all view axis,
+            scale = ticks.domain,
+            notes = map chart.notes (note ↦ noted t chart note view scale)
+
+across_ticks : Chart × Domain × F64 → List Tick
+  chart, view, width ↦ chart.names ▷ (
+      Some _ ↦ keep chart.xs (x ↦ contains view x) ▷ (inside ↦ flat_map (numbered inside) (n, x ↦
+          n mod (every (#inside) (room_for width 76.0)) = 0 ▷ (
+              True  ↦ [Tick (fraction view x) (x_told chart x)];
+              False ↦ [])));
+      None   ↦ map (ticks_within view (room_for width 96.0)).values (x ↦
+          Tick (fraction view x) (x_tick chart x)))
+
+room_for : F64 × F64 → ℤ
+  width, spacing ↦ whole_part (floor (maximum 2.0 (minimum 24.0 (width / spacing)))) ▷ (
+      Some n ↦ n;
+      None   ↦ 2)
+
+every : ℤ × ℤ → ℤ
+  count, most ↦ (count + most - 1) / most ▷ (n ↦ n when n > 1; _ ↦ 1)
+
+noted : Tones × Chart × Note × Domain × Domain → List Figure × List Flag
+  t, chart, note, view, scale ↦ (found note.x, found note.until, note.y) ▷ (
+      (Some a, Some b, _)  ↦ minimum a b > view.high ∨ maximum a b < view.low ▷ (
+          True  ↦ ([], []);
+          False ↦ (
+              [Patch (from, 0.0) (until, 1.0) (veiled t.text 0.06)],
+              flagged (Flag from 0.0 True note.label t.muted))
+              where from  = maximum 0.0 (fraction view (minimum a b)),
+                    until = minimum 1.0 (fraction view (maximum a b)));
+      (Some at, None, _)   ↦ contains view at ▷ (
+          False ↦ ([], []);
+          True  ↦ (
+              [upright (fraction view at) (veiled t.text 0.55)],
+              flagged (Flag (fraction view at) 0.0 True note.label t.text)));
+      (None, _, Some size) ↦ fraction_down scale size ▷ (y ↦ y ≥ 0.0 ∧ y ≤ 1.0 ▷ (
+          False ↦ ([], []);
+          True  ↦ (
+              [level y (veiled t.muted 0.7) True],
+              flagged (Flag 1.0 y False note.label t.muted))));
+      _                    ↦ ([], []))
+      where found = (place ↦ place ▷ (Some known ↦ resolved chart known; None ↦ None))
+
+flagged : Flag → List Flag
+  flag ↦ flag.text = "" ▷ (True ↦ []; False ↦ [flag])
+
+sampled : Chart × Domain × F64 × List Track → List Track
+  chart, view, width, all ↦
+      chart.kind = Scattered ∨ ¬ any all (track ↦ float (#track) > 2.0 * width) ▷ (
+          True  ↦ all;
+          False ↦ map all (track ↦ sharpest track ((x, extent) ↦ extent ▷ (
+              Some (base, top) ↦ (column view width x, base, top);
+              None             ↦ (-1, 0.0, 0.0)))))
+
+column : Domain × F64 × F64 → ℤ
+  view, width, x ↦ whole_part (floor (maximum (-1.0) (minimum 2.0 (fraction view x)) * width)) ▷ (
+      Some n ↦ n;
+      None   ↦ 0)
+
+marked : Tones × Chart × Domain × Domain × List Track → List Figure
+  t, chart, view, scale, all ↦ chart.kind ▷ (
+      Lined     ↦ flat_map (numbered all) (n, track ↦
+          flat_map (runs track) (run ↦ lined t n view scale run));
+      Filled    ↦ flat_map (numbered all) (n, track ↦
+          flat_map (runs track) (run ↦ filled t chart n view scale run ⧺ lined t n view scale run));
+      Barred    ↦ bars t chart view scale all;
+      Scattered ↦ flat_map (numbered all) (n, track ↦ flat_map track ((x, extent) ↦ extent ▷ (
+          Some (_, top) ↦ [Dot (fraction view x, fraction_down scale top) 3.5 (series t n)];
+          None          ↦ []))))
+
+runs : Track → List (List Spot)
+  track ↦ fold track ([], []) ((open, done), (x, extent) ↦ extent ▷ (
+          Some found ↦ ((x, found) ∷ open, done);
+          None       ↦ ([], shut open done)))
+      ▷ ((open, done) ↦ reverse (shut open done))
+
+shut : List Spot × List (List Spot) → List (List Spot)
+  [], done    ↦ done
+  open, done  ↦ reverse open ∷ done
+
+lined : Tones × ℤ × Domain × Domain × List Spot → List Figure
+  t, n, view, scale, run ↦ map run ((x, (_, top)) ↦ (fraction view x, fraction_down scale top)) ▷ (
+      [spot] ↦ [Dot spot 3.0 (series t n)];
+      spots  ↦ [Path spots 2.0 (series t n) False])
+
+filled : Tones × Chart × ℤ × Domain × Domain × List Spot → List Figure
+  t, chart, n, view, scale, run  ↦ [Area
+      (map run ((x, (_, top)) ↦ (fraction view x, fraction_down scale top))
+          ⧺ reverse (map run ((x, (base, _)) ↦ (
+              fraction view x,
+              fraction_down scale (stacks chart ▷ (True ↦ base; False ↦ ground scale))))))
+      (veiled (series t n) (stacks chart ▷ (True ↦ 0.55; False ↦ 0.22)))]
+      when #run > 1
+  _, _, _, _, _, _               ↦ []
+
+ground : Domain → F64
+  scale ↦ minimum (maximum scale.low 0.0) scale.high
+
+bars : Tones × Chart × Domain × Domain × List Track → List Figure
+  t, chart, view, scale, all ↦ flat_map (numbered shown) (lane, (n, track) ↦
+      flat_map track ((x, extent) ↦ extent ▷ (
+          None             ↦ [];
+          Some (base, top) ↦ stacks chart
+              ▷ (
+                  True  ↦ (x - wide * 0.36, x + wide * 0.36, base);
+                  False ↦ (left + lane_width * 0.06, left + lane_width * 0.94, ground scale)
+                      where left = x - wide * 0.4 + float lane * lane_width)
+              ▷ ((from, until, foot) ↦ [Bar (fraction view from, clipped (fraction_down scale top))
+                  (fraction view until, clipped (fraction_down scale foot)) (falling_bar t n)]))))
+      where wide       = band chart,
+            shown      = keep (numbered all) ((_, track) ↦ #track > 0),
+            lane_width = wide * 0.8 / float (#shown ▷ (0 ↦ 1; count ↦ count))
+
+clipped : F64 → F64
+  share ↦ maximum 0.0 (minimum 1.0 share)
+
+tails : Tones × Chart × List Track × Domain × Domain × Maybe Text → List Tail
+  t, chart, all, view, scale, unit ↦ is_wanted ▷ (
+      False ↦ [];
+      True  ↦ spread
+          (flat_map (numbered all) (n, track ↦ last_seen track view ▷ (
+              None             ↦ [];
+              Some (base, top) ↦ [Tail
+                  (clipped (fraction_down scale (stacks chart ▷ (
+                      True  ↦ (base + top) / 2.0;
+                      False ↦ top))))
+                  (size_told chart (stacks chart ▷ (True ↦ top - base; False ↦ top)) unit)
+                  (series t n)])))
+          (16.0 / 240.0))
+      where count     = #(keep all (track ↦ #track > 0)),
+            is_wanted = (chart.kind = Lined ∨ chart.kind = Filled) ∧ count > 0 ∧ count ≤ 8
+
+size_told : Chart × F64 × Maybe Text → Text
+  chart, size, unit ↦ chart.is_shared ▷ (
+      True  ↦ told (floor (size + 0.5)) ⧺ "%";
+      False ↦ reading size unit)
+
+last_seen : Track × Domain → Maybe (F64 × F64)
+  track, view ↦ fold track None (last, (x, extent) ↦ contains view x ▷ (
+      True  ↦ extent ▷ (Some found ↦ Some found; None ↦ last);
+      False ↦ last))
+
+spread : List Tail × F64 → List Tail
+  tails, gap ↦ reverse (lifted (reverse (map low (tail ↦ tail {y = tail.y - over}))) gap 2.0)
+      where low  = lowered (in_order tails) gap (-2.0),
+            over = maximum 0.0 (fold low 0.0 (_, tail ↦ tail.y) - 1.0)
+
+in_order : List Tail → List Tail
+  []            ↦ []
+  first ∷ rest  ↦ placed first (in_order rest)
+
+placed : Tail × List Tail → List Tail
+  tail, next ∷ rest  ↦ next.y < tail.y ▷ (
+      True  ↦ next ∷ placed tail rest;
+      False ↦ tail ∷ next ∷ rest)
+  tail, []           ↦ [tail]
+
+lowered : List Tail × F64 × F64 → List Tail
+  [], _, _                 ↦ []
+  tail ∷ rest, gap, above  ↦ tail {y} ∷ lowered rest gap y   where y = maximum tail.y (above + gap)
+
+lifted : List Tail × F64 × F64 → List Tail
+  [], _, _                 ↦ []
+  tail ∷ rest, gap, below  ↦ tail {y} ∷ lifted rest gap y   where y = minimum tail.y (below - gap)
+
+pointing : Tones × Chart × Plot × Maybe ℤ × Maybe (F64 × F64) → List Figure
+  t, chart, plot, pointed, pull ↦ (pointed ▷ (
+          Some n ↦ item chart.xs n ▷ (Some x ↦ pointed_at t chart plot x; None ↦ []);
+          None   ↦ []))
+      ⧺ (pull ▷ (
+          Some (from, until) ↦ [Patch (fraction plot.view from, 0.0) (fraction plot.view until, 1.0)
+              (veiled t.text 0.08)];
+          None               ↦ []))
+
+pointed_at : Tones × Chart × Plot × F64 → List Figure
+  t, chart, plot, x ↦ chart.kind = Barred ▷ (
+      True  ↦ [Band (fraction plot.view (x - half)) (fraction plot.view (x + half))];
+      False ↦ upright at (veiled t.text 0.3)
+          ∷ flat_map (numbered plot.tracks) (n, track ↦ last_seen track (Domain x x) ▷ (
+              None          ↦ [];
+              Some (_, top) ↦ (at, fraction_down plot.scale top) ▷ (spot ↦
+                  [Dot spot 5.0 t.background, Dot spot 3.5 (series t n)]))))
+      where half = band chart / 2.0,
+            at   = fraction plot.view x
+
+test spread from "editor-ui src/ui/rich/charts/chart/plot.rs, spread, by hand"
+  ([Tail 0.5 "a" ink, Tail 0.25 "b" ink], 0.5)  ↦ [Tail 0.25 "b" ink, Tail 0.75 "a" ink]
+  ([Tail 1.0 "a" ink, Tail 1.0 "b" ink], 0.25)  ↦ [Tail 0.75 "a" ink, Tail 1.0 "b" ink]
+
+ink = Oklch 1.0 0.0 0.0 1.0

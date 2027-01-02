@@ -1,4 +1,4 @@
-gives Part ⊎, Cell ⊎, Passage ⊎, passages
+gives Part ⊎, Cell ⊎, Passage ⊎, Edge ⊎, passages
 
 use markdown/events (Event, Said, Seen, Side, Tag)
 use client/talk/targets (Target, Stretch, target_of, with_addresses)
@@ -12,6 +12,7 @@ use std/text/text (
 
 Part    = Part {text : Text, strong : Bool, leaning : Bool, code : Bool, link : Maybe Target}
 Cell    = Cell (List Part)
+Edge    = Unfenced ⊎ Unclosed (Maybe Text) ⊎ Closed (Maybe Text)
 Passage = Passage {
     kind : LeafKind,
     size : ℤ,
@@ -19,7 +20,7 @@ Passage = Passage {
     lists : List Level,
     quotes : ℤ,
     sides : List Side,
-    language : Maybe Text,
+    edge : Edge,
     goes_on : Bool,
     cells : List Cell}
 
@@ -32,7 +33,7 @@ passages : Text → List Passage
       None         ↦ [plain source])
 
 plain : Text → Passage
-  source ↦ Passage Prose 0 0.0 [] 0 [] None False [Cell [Part source False False False None]]
+  source ↦ Passage Prose 0 0.0 [] 0 [] Unfenced False [Cell [Part source False False False None]]
 
 passage : Array Byte × Record → Passage
   src, record ↦ Passage {
@@ -42,21 +43,24 @@ passage : Array Byte × Record → Passage
       lists = record.context.lists,
       quotes = record.context.quote_depth,
       sides = record.context.table_sides,
-      language = language_of src record.leaf.events,
+      edge = edge_of src record.leaf.events,
       goes_on = record.table_continues,
       cells = walked src record.leaf}
 
 sum_of : List F64 → F64
   sizes ↦ fold sizes 0.0 (a, b ↦ a + b)
 
-language_of : Array Byte × List Seen → Maybe Text
+edge_of : Array Byte × List Seen → Edge
   src, Seen (Started (Fenced info)) from to ∷ _  ↦ is_closed (text_between src from to) ▷ (
-      True  ↦ find_first (words (replace info "," " ")) (word ↦ word ≠ "") ▷ (
-          Some word ↦ Some (lower word);
-          None      ↦ None);
-      False ↦ None)
-  src, _ ∷ rest  ↦ language_of src rest
-  _, []          ↦ None
+      True  ↦ Closed (language_of info);
+      False ↦ Unclosed (language_of info))
+  src, _ ∷ rest  ↦ edge_of src rest
+  _, []          ↦ Unfenced
+
+language_of : Text → Maybe Text
+  info ↦ find_first (words (replace info "," " ")) (word ↦ word ≠ "") ▷ (
+      Some word ↦ Some (lower word);
+      None      ↦ None)
 
 is_closed : Text → Bool
   fence ↦ split (trim_end fence) "\n" ▷ (
@@ -166,8 +170,8 @@ margins : Shape × Bool → F64 × F64
 
 test passages from "the Editor's Markdown rows"
   "a\n\nb **c** `d`" ↦ [
-      Passage Prose 0 0.0 [] 0 [] None False [Cell [Part "a" False False False None]],
-      Passage Prose 0 20.0 [] 0 [] None False [Cell [
+      Passage Prose 0 0.0 [] 0 [] Unfenced False [Cell [Part "a" False False False None]],
+      Passage Prose 0 20.0 [] 0 [] Unfenced False [Cell [
           Part "b " False False False None,
           Part "c" True False False None,
           Part " " False False False None,

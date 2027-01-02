@@ -1,0 +1,49 @@
+gives Fence ⊎, Envelope ⊎, Block ⊎, fence_of
+
+use client/talk/rich/chart/model (Chart, chart_in)
+use client/talk/rich/fields (Wrong, spoken)
+use client/talk/rich/stats/model (Tile, tiles_in)
+use json (is_object, read)
+use std/data/list (find_first)
+use std/format/json (Json, read_json)
+use std/text/text (replace, without_start)
+
+Block    = Stats (List Tile) ⊎ Plotted Chart
+Envelope = Envelope {block : Block, title : Maybe Text, subtitle : Maybe Text, caption : Maybe Text}
+Fence    = Ordinary ⊎ Pending Text ⊎ Ready Envelope ⊎ Broken {kind : Text, why : Text}
+
+kinds : List (Text × (Json → Block ✗ Wrong)) = [
+    ("stats", (spec ↦ Stats (tiles_in spec))),
+    ("chart", (spec ↦ Plotted (chart_in spec)))]
+
+fence_of : Maybe Text × Bool × Text → Fence
+  language, is_closed, source ↦
+      (language ▷ (Some name ↦ without_start name "artisan-"; None ↦ None)) ▷ (
+          None      ↦ Ordinary;
+          Some kind ↦ find_first kinds (name, _ ↦ name = kind) ▷ (
+              None             ↦ Ordinary;
+              Some (_, reader) ↦ is_closed ▷ (
+                  False ↦ Pending (replace kind "-" " ");
+                  True  ↦ enveloped source reader ▷ (
+                      found       ↦ Ready found;
+                      ✗ Wrong why ↦ Broken kind why))))
+
+enveloped : Text × (Json → Block ✗ Wrong) → Envelope ✗ Wrong
+  source, reader ↦
+      read source
+          ▷ (✗ _ ✗ Wrong ("the JSON does not parse" ⧺ where_wrong source))
+          ▷ (spec ↦ is_object spec ▷ (
+              False ✗ Wrong "the spec must be a JSON object";
+              True  ↦ reader spec ▷ (block ↦
+                  Envelope block (spoken spec "title")
+                      (is_bare block ▷ (True ↦ None; False ↦ spoken spec "subtitle"))
+                      (is_bare block ▷ (True ↦ None; False ↦ spoken spec "caption")))))
+
+where_wrong : Text → Text
+  source ↦ read_json source ▷ (
+      _       ↦ "";
+      ✗ error ↦ ": " ⧺ error.reason ⧺ " at line " ⧺ decimal error.line ⧺ " column "
+          ⧺ decimal error.column)
+
+is_bare : Block → Bool
+  _ ↦ True

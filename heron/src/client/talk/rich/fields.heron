@@ -1,0 +1,62 @@
+gives Wrong ⊎, needed, perhaps, or_else, text_in, number_in, flag_in, whole_in, list_in, known_in,
+    spoken, member_of
+
+use json (json_kind)
+use std/data/list (try_map)
+use std/format/json (Json, member)
+use std/number/float (read_float)
+use std/text/text (trim)
+
+Wrong = Wrong Text
+
+member_of : Json × Text → Maybe Json
+  value, name ↦ member value name ▷ (Some Null ↦ None; found ↦ found)
+
+needed : ∀ A. Json × Text × (Json → A ✗ Wrong) → A ✗ Wrong
+  value, name, reader ↦ member value name ▷ (
+      Some found ↦ reader found;
+      None       ✗ Wrong ("missing field `" ⧺ name ⧺ "`"))
+
+perhaps : ∀ A. Json × Text × (Json → A ✗ Wrong) → Maybe A ✗ Wrong
+  value, name, reader ↦ member_of value name ▷ (Some found ↦ Some (reader found); None ↦ None)
+
+or_else : ∀ A. Json × Text × (Json → A ✗ Wrong) × A → A ✗ Wrong
+  value, name, reader, usual ↦ member value name ▷ (Some found ↦ reader found; None ↦ usual)
+
+text_in : Json → Text ✗ Wrong
+  Str text  ↦ text
+  other     ✗ unlike other "a string"
+
+number_in : Json → F64 ✗ Wrong
+  Whole n     ↦ float n
+  Num digits  ↦ read_float digits ▷ (✗ _ ✗ unlike (Num digits) "a number")
+  other       ✗ unlike other "a number"
+
+flag_in : Json → Bool ✗ Wrong
+  Flag is_on  ↦ is_on
+  other       ✗ unlike other "true or false"
+
+whole_in : Json → ℤ ✗ Wrong
+  Whole n  ↦ n   when n ≥ 0
+  other    ✗ unlike other "a whole number"
+
+list_in : ∀ A. (Json → A ✗ Wrong) → (Json → List A ✗ Wrong)
+  reader ↦ (value ↦ value ▷ (Arr items ↦ try_map items reader; other ✗ unlike other "a list"))
+
+known_in : ∀ A. Json × List (Text × A) → A ✗ Wrong
+  Str text, names  ↦ named names text ▷ (
+      Some found ↦ found;
+      None       ✗ Wrong ("unknown value `" ⧺ text ⧺ "`"))
+  other, _         ✗ unlike other "a string"
+
+named : ∀ A. List (Text × A) × Text → Maybe A
+  [], _                        ↦ None
+  (known, found) ∷ rest, name  ↦ known = name ▷ (True ↦ Some found; False ↦ named rest name)
+
+unlike : Json × Text → Wrong
+  value, wanted ↦ Wrong ("expected " ⧺ wanted ⧺ ", found " ⧺ json_kind value)
+
+spoken : Json × Text → Maybe Text
+  value, name ↦ member value name ▷ (
+      Some (Str text) ↦ trim text ▷ ("" ↦ None; kept ↦ Some kept);
+      _               ↦ None)

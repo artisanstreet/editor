@@ -3,10 +3,12 @@ gives prose
 use client/buttons (subtle)
 use client/icons as icons
 use client/parts (full, none, column, growing, at, behind, same)
-use client/reply (Cell, Passage, passages)
+use client/reply (Cell, Edge, Passage, passages)
 use client/shapes (edged, rounded)
 use client/state (State, Menu, Message)
 use client/talk/code/colours (strokes_in)
+use client/talk/rich/fence (Fence, fence_of)
+use client/talk/rich/view (block_view, broken_view, pending_view)
 use client/talk/inline (Inline, inline, coloured, led_by)
 use client/theme (Tones, raised)
 use client/words as words
@@ -21,18 +23,18 @@ use std/data/list (drop, find_first, flat_map, numbered, repeated)
 use std/text/text (holds)
 use text/paragraph (Flowing)
 
-prose : Tones × Maybe Text × Text × Text → Element Message
-  t, copied, key, text ↦ box (column {width = full})
-      (map (numbered (passages text)) (n, p ↦ passage t copied (key ⧺ " " ⧺ decimal n) p))
+prose : Tones × State × Text × Text → Element Message
+  t, state, key, text ↦ box (column {width = full})
+      (map (numbered (passages text)) (n, p ↦ passage t state (key ⧺ " " ⧺ decimal n) p))
 
-passage : Tones × Maybe Text × Text × Passage → Element Message
-  t, copied, key, p ↦ box
+passage : Tones × State × Text × Passage → Element Message
+  t, state, key, p ↦ box
       (frame {
           width = full,
           most_width = Pixels (p.kind = leaves.Code ▷ (True ↦ 720.0; False ↦ 672.0)),
           padding = Sides none (Pixels p.gap) none none})
       (flat_map p.lists (level ↦ [marker t level]) ⧺ repeated (bar t) p.quotes
-          ⧺ [body t copied key p])
+          ⧺ [body t state key p])
 
 marker : Tones × Level → Element Message
   t, level ↦ box (frame {width = Pixels 26.0, shrink = 0.0}) (level.first ▷ (
@@ -51,13 +53,26 @@ bar : Tones → Element Message
       (frame {width = Pixels 1.0, margin = Sides none (Pixels 5.0) none (Pixels 5.0)}) [])
       {look = (_ ↦ look {fill = Some (Solid t.faint)})}]
 
-body : Tones × Maybe Text × Text × Passage → Element Message
-  t, copied, key, p ↦ p.kind ▷ (
-      leaves.Code         ↦ block t (copied = Some key) key p.language (plain_text p);
+body : Tones × State × Text × Passage → Element Message
+  t, state, key, p ↦ p.kind ▷ (
+      leaves.Code         ↦ fenced t state key p.edge (plain_text p);
       leaves.Row is_first ↦ cells t p is_first;
       leaves.Title        ↦ written t (titled p.size) ink p;
       _                   ↦ written t words.prose ink p)
       where ink = p.quotes > 0 ▷ (True ↦ t.muted; False ↦ t.text)
+
+fenced : Tones × State × Text × Edge × Text → Element Message
+  t, state, key, edge, text ↦ fence_of language is_closed text ▷ (
+      Ordinary        ↦ source;
+      Pending kind    ↦ pending_view t kind;
+      Ready envelope  ↦ block_view t state.handling key envelope;
+      Broken kind why ↦ broken_view t state.handling key kind why source)
+      where (language, is_closed) = edge ▷ (
+                Unfenced      ↦ (None, True);
+                Unclosed name ↦ (name, False);
+                Closed name   ↦ (name, True)),
+            source                = block t (state.copied = Some key) key
+                (is_closed ▷ (True ↦ language; False ↦ None)) text
 
 titled : ℤ → Lettering
   size ↦ heading size ▷ ((points, line) ↦
