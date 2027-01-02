@@ -1,7 +1,6 @@
 gives Profile ⊎, Method ⊎, Passkey ⊎, Session ⊎, Deletion ⊎, Details ⊎, Standing ⊎, Quota ⊎,
     Enrollment ⊎, method_name, profile_in, phone_in, methods_in, passkeys_in, sessions_in,
-    deletion_in, quota_in, enrollment_in, country_in, has_many_methods, method_state, others,
-    clock_in, unzoned
+    deletion_in, quota_in, enrollment_in, country_in, has_many_methods, method_state, others
 
 use json (at, count_at, is_true, items_at, read, text_at)
 use std/data/list (find_first, range, sorted_by)
@@ -9,7 +8,7 @@ use std/format/json (Json)
 use std/time/calendar (Civil)
 use std/time/instant (instant_from_milliseconds, milliseconds_of)
 use std/time/iso8601 (instant_of, read_stamp)
-use std/time/zone (Zone, civil_at, fixed_zone, zone_from_bytes)
+use client/local (Local, date_and_time, date_at, foreign)
 use text/spacing (trimmed)
 
 Method     = ByEmail ⊎ ByGoogle ⊎ ByGithub
@@ -27,11 +26,6 @@ Details    = Details {
 Standing   = Linked Text ⊎ Linkable ⊎ EmailOff ⊎ Retired
 Quota      = Quota {plan : Text, used : ℤ, limit : Maybe ℤ}
 Enrollment = Enrollment {url : Text, codes : List Text}
-unzoned : Zone = fixed_zone 0 "UTC"
-
-clock_in : Maybe (Array Byte) → Zone
-  Some content  ↦ zone_from_bytes content ▷ (zone ↦ zone; ✗ _ ↦ unzoned)
-  None          ↦ unzoned
 
 method_name : Method → Text
   ByEmail   ↦ "email"
@@ -63,37 +57,9 @@ moment_in : Json × Text → Maybe ℤ
           ✗ _   ↦ None);
       None      ↦ None)
 
-civil_of : Zone × ℤ → Civil
-  clock, at ↦ civil_at clock (instant_from_milliseconds at)
-
-day_text : Zone × ℤ → Text
-  clock, at ↦ civil_of clock at ▷ (civil ↦
-      decimal civil.date.day ⧺ " " ⧺ month_name civil.date.month ⧺ " " ⧺ decimal civil.date.year)
-
-time_text : Zone × ℤ → Text
-  clock, at ↦ civil_of clock at ▷ (civil ↦
-      day_text clock at ⧺ " at " ⧺ two civil.hour ⧺ ":" ⧺ two civil.minute)
-
-two : ℤ → Text
-  n ↦ n < 10 ▷ (True ↦ "0" ⧺ decimal n; False ↦ decimal n)
-
-month_name : ℤ → Text
-  1   ↦ "Jan"
-  2   ↦ "Feb"
-  3   ↦ "Mar"
-  4   ↦ "Apr"
-  5   ↦ "May"
-  6   ↦ "Jun"
-  7   ↦ "Jul"
-  8   ↦ "Aug"
-  9   ↦ "Sep"
-  10  ↦ "Oct"
-  11  ↦ "Nov"
-  _   ↦ "Dec"
-
-methods_in : Zone × Json → Maybe (List (Method × Text))
-  clock, value ↦ items_at value "methods" ▷ (
-      Some all ↦ Some (flat (map all (one ↦ linked_in clock one)));
+methods_in : Local × Json → Maybe (List (Method × Text))
+  local, value ↦ items_at value "methods" ▷ (
+      Some all ↦ Some (flat (map all (one ↦ linked_in local one)));
       None     ↦ None)
 
 flat : ∀ A. List (Maybe A) → List A
@@ -101,9 +67,9 @@ flat : ∀ A. List (Maybe A) → List A
   Some a ∷ rest  ↦ a ∷ flat rest
   None ∷ rest    ↦ flat rest
 
-linked_in : Zone × Json → Maybe (Method × Text)
-  clock, value ↦ (method_in value, moment_in value "created_at") ▷ (
-      (Some method, Some at) ↦ Some (method, day_text clock at);
+linked_in : Local × Json → Maybe (Method × Text)
+  local, value ↦ (method_in value, moment_in value "created_at") ▷ (
+      (Some method, Some at) ↦ Some (method, date_at local at);
       _                      ↦ None)
 
 method_in : Json → Maybe Method
@@ -113,24 +79,24 @@ method_in : Json → Maybe Method
       Some "github" ↦ Some ByGithub;
       _             ↦ None)
 
-passkeys_in : Zone × Json → Maybe (List Passkey)
-  clock, value ↦ items_at value "passkeys" ▷ (
-      Some all ↦ Some (flat (map all (one ↦ passkey_in clock one)));
+passkeys_in : Local × Json → Maybe (List Passkey)
+  local, value ↦ items_at value "passkeys" ▷ (
+      Some all ↦ Some (flat (map all (one ↦ passkey_in local one)));
       None     ↦ None)
 
-passkey_in : Zone × Json → Maybe Passkey
-  clock, value ↦ (text_at value "id", text_at value "name", moment_in value "created_at") ▷ (
+passkey_in : Local × Json → Maybe Passkey
+  local, value ↦ (text_at value "id", text_at value "name", moment_in value "created_at") ▷ (
       (Some id, Some name, Some added) ↦ Some (Passkey id name (moment_in value "last_used_at" ▷ (
-          Some used ↦ "Last used " ⧺ day_text clock used;
-          None      ↦ "Added " ⧺ day_text clock added)));
+          Some used ↦ "Last used " ⧺ date_at local used;
+          None      ↦ "Added " ⧺ date_at local added)));
       _                                ↦ None)
 
 Lasting = Lasting {session : Session, created : ℤ}
 
-sessions_in : Zone × ℤ × Json → Maybe (List Session)
-  clock, now, value ↦ items_at value "sessions" ▷ (
+sessions_in : Local × ℤ × Json → Maybe (List Session)
+  local, now, value ↦ items_at value "sessions" ▷ (
       Some all ↦ Some
-          (map (sorted_by (flat (map all (one ↦ lasting_in clock now one))) is_before) (one ↦
+          (map (sorted_by (flat (map all (one ↦ lasting_in local now one))) is_before) (one ↦
               one.session));
       None     ↦ None)
 
@@ -139,8 +105,8 @@ is_before : Lasting × Lasting → Bool
       True  ↦ one.created > other.created;
       False ↦ one.session.is_current)
 
-lasting_in : Zone × ℤ × Json → Maybe Lasting
-  clock, now, value ↦ (
+lasting_in : Local × ℤ × Json → Maybe Lasting
+  local, now, value ↦ (
           text_at value "id",
           moment_in value "created_at",
           moment_in value "expires_at",
@@ -155,7 +121,7 @@ lasting_in : Zone × ℤ × Json → Maybe Lasting
                           name = session_name (spoken value "browser") (spoken value "device" ▷ (
                               Some device ↦ Some device;
                               None        ↦ spoken value "device_name")),
-                          seen = time_text clock (moment_in value "last_seen_at" ▷ (
+                          seen = date_and_time local (moment_in value "last_seen_at" ▷ (
                                   Some at ↦ at;
                                   None    ↦ created))
                               ⧺ (spoken value "country_code" ▷ (
@@ -178,11 +144,11 @@ country_in : Json → Maybe Text
           None     ↦ None);
       None     ↦ None)
 
-deletion_in : Zone × Json → Maybe Deletion
-  clock, value ↦ (text_at value "status", moment_in value "purge_after") ▷ (
+deletion_in : Local × Json → Maybe Deletion
+  local, value ↦ (text_at value "status", moment_in value "purge_after") ▷ (
       (Some "none", _)          ↦ Some NotDeleting;
       (Some "cancelled", _)     ↦ Some NotDeleting;
-      (Some "pending", Some at) ↦ Some (DeletingOn (day_text clock at));
+      (Some "pending", Some at) ↦ Some (DeletingOn (date_at local at));
       (Some "done", _)          ↦ Some Deleted;
       _                         ↦ None)
 
@@ -245,16 +211,16 @@ read_as : Text → Json
   text ↦ read text ▷ (value ↦ value; ✗ _ ↦ Null)
 
 session_lines : Text → List Text
-  text ↦ sessions_in unzoned 1000000000000 (read_as text) ▷ (
+  text ↦ sessions_in foreign 1000000000000 (read_as text) ▷ (
       Some all ↦ map all (one ↦ one.name ⧺ " | " ⧺ one.seen);
       None     ↦ ["unreadable"])
 
 test session_lines from "artisan-account src/network/settings.rs"
   "{}"  ↦ ["unreadable"]
   "{\"sessions\":[{\"id\":\"a\",\"device_name\":\"Mac\",\"browser\":\" \",\"created_at\":\"2026-03-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\"},{\"id\":\"b\",\"device_name\":\"x\",\"device\":\"iPhone\",\"browser\":\"Safari\",\"country_code\":\"NO\",\"last_seen_at\":\"2026-04-02T09:05:00+02:00\",\"created_at\":\"2026-04-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\"}]}"  ↦
-      ["Safari on iPhone | 2 Apr 2026 at 07:05, NO", "Mac | 1 Mar 2026 at 10:00"]
+      ["Safari on iPhone | 4/2/2026 at 7:05\u{202f}AM, NO", "Mac | 3/1/2026 at 10:00\u{202f}AM"]
   "{\"sessions\":[{\"id\":\"a\",\"device_name\":\"Old\",\"created_at\":\"2001-03-01T10:00:00Z\",\"expires_at\":\"2001-04-01T10:00:00Z\"},{\"id\":\"b\",\"device_name\":\"Gone\",\"created_at\":\"2026-04-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\",\"revoked_at\":\"2026-04-02T10:00:00Z\"},{\"id\":\"c\",\"device_name\":\"New\",\"created_at\":\"2026-04-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\"},{\"id\":\"d\",\"device_name\":\"Here\",\"is_current\":true,\"created_at\":\"2026-01-01T10:00:00Z\",\"expires_at\":\"2027-03-01T10:00:00Z\"}]}"  ↦
-      ["Here | 1 Jan 2026 at 10:00", "New | 1 Apr 2026 at 10:00"]
+      ["Here | 1/1/2026 at 10:00\u{202f}AM", "New | 4/1/2026 at 10:00\u{202f}AM"]
 
 quota_text : Text → Maybe Quota
   text ↦ quota_in (read_as text)

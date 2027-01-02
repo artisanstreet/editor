@@ -33,7 +33,7 @@ drawn : Tones × State × Text × Text × Block → Element Message
       Plotted chart ↦ chart_view t handling key chart;
       Heated grid   ↦ heatmap_view t handling key grid;
       Nested tree   ↦ hierarchy_view t handling key tree;
-      Timed line    ↦ spans_view t handling key line;
+      Timed line    ↦ spans_view t handling state.local key line;
       Compared pair ↦ compare_view t state item key pair;
       Played tracks ↦ audio_view t state item key tracks;
       Modelled one  ↦ model_view t state item key one)

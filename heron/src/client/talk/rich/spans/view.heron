@@ -7,6 +7,7 @@ use client/talk/rich/figures (Figure, plain)
 use client/talk/rich/handling (Handling, pointed_in, pointing, width_in)
 use client/talk/rich/notes (Reading, cut, listed, readout, sized, tagged, ticked)
 use client/talk/rich/scale (Domain, Ticks, fraction, nice_step, nice_ticks, span_of)
+use client/local (Local)
 use client/talk/rich/spans/model (Lane, Marker, Span, Timeline, lasting, when_told)
 use client/talk/rich/tile (falling, series)
 use client/theme (Tones, toward, veiled)
@@ -23,14 +24,14 @@ tall = 32.0
 
 gutter = 96.0
 
-spans_view : Tones × Handling × Text × Timeline → Element Message
-  t, handling, key, line ↦ box (column {width = full})
+spans_view : Tones × Handling × Local × Text × Timeline → Element Message
+  t, handling, local, key, line ↦ box (column {width = full})
       ((#line.markers > 0 ▷ (True ↦ [header t line view]; False ↦ []))
           ⧺ [
-              listed line.rows tall (rows t handling key line view wide),
+              listed line.rows tall (rows t handling local key line view wide),
               box (frame {width = full, padding = Sides (Pixels gutter) none none none}) [box
                   (frame {width = full, height = Pixels 16.0})
-                  (map ticks.values (at ↦ ticked t (fraction view at) (when_told line at)))]])
+                  (map ticks.values (at ↦ ticked t (fraction view at) (when_told local line at)))]])
       where wide  = width_in handling key (560.0 + gutter) - gutter,
             ticks = ticks_of line wide,
             view  = ticks.domain
@@ -54,11 +55,13 @@ header : Tones × Timeline × Domain → Element Message
           ""    ↦ [];
           label ↦ [tagged t (fraction view marker.at) 3.0 label t.text])))]
 
-rows : Tones × Handling × Text × Timeline × Domain × F64 → Element Message
-  t, handling, key, line, view, wide ↦ (box (column {width = full, shrink = 0.0})
+rows : Tones × Handling × Local × Text × Timeline × Domain × F64 → Element Message
+  t, handling, local, key, line, view, wide ↦ (box (column {width = full, shrink = 0.0})
       (map (range 0 (line.rows - 1)) (row ↦ lane t line view row wide pointed)
           ⧺ (pointed ▷ (
-              Some n ↦ item line.spans n ▷ (Some span ↦ [told_at t line view span]; None ↦ []);
+              Some n ↦ item line.spans n ▷ (
+                  Some span ↦ [told_at t local line view span];
+                  None      ↦ []);
               None   ↦ []))))
       {
           tracks = Some (pointer ↦ Handled (pointing key (span_under line view pointer))),
@@ -148,14 +151,14 @@ labelled : Tones × Timeline × Domain × Span × F64 → List (Element Message)
       where from  = fraction view span.start,
             until = fraction view span.end
 
-told_at : Tones × Timeline × Domain × Span → Element Message
-  t, line, view, span ↦ box
+told_at : Tones × Local × Timeline × Domain × Span → Element Message
+  t, local, line, view, span ↦ box
       (frame {width = full, pinned = Some (Sides none (Pixels top) Auto Auto)})
       [readout t ((fraction view span.start + fraction view span.end) / 2.0) False span.label
           ([
                   Reading (Some (series t span.colour)) "Length" (lasting line span),
-                  Reading None "Start" (when_told line span.start),
-                  Reading None "End" (when_told line span.end)] ⧺ noted "Lane" span.lane
+                  Reading None "Start" (when_told local line span.start),
+                  Reading None "End" (when_told local line span.end)] ⧺ noted "Lane" span.lane
               ⧺ noted "Group" span.group)]
       where top   = line.rows > 10 ▷ (
                 True  ↦ float (span.row + 1) * tall;

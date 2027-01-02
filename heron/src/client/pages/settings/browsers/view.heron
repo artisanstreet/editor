@@ -95,10 +95,9 @@ pairing_form : Tones × State → List (Element Message)
       Requesting     ↦ [framed t [about t "Getting a pairing code…"]];
       Showing code _ ↦ shown_code code.code code.address ▷ (shown ↦ [framed t [
           stacked 14.0 [
-              about t (code.until ▷ (
-                  Some time ↦
-                      "Enter this code in Artisan Editor for Browsers. It expires at " ⧺ time ⧺ ".";
-                  None      ↦ "Enter this code in Artisan Editor for Browsers.")),
+              about t
+                  ("Enter this code in Artisan Editor for Browsers. It expires at " ⧺ code.until
+                      ⧺ "."),
               otp t shown],
           actions [
               renewing t state Secondary,

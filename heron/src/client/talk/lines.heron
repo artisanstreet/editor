@@ -19,10 +19,10 @@ use client/talk/tidying (tidying)
 use client/talk/prose (prose, sent_prose)
 use client/talk/requests (Permit, Exchange)
 use client/talk/turns (Row, Block, Fold, Origin)
+use client/local (Local)
 use client/talk/bulletins (Ailment, Recovery, diagnosed)
 use client/talk/cards (bulletin_card, lost_picture, retrial, slab)
 use client/models/menu (mark)
-use std/time/zone (Zone)
 use client/theme (Tones, raised)
 use client/words as words
 use colour (Colour)
@@ -66,7 +66,7 @@ block : Tones × State × Row → Element Message
       Headed turn title fold        ↦ heading t turn title fold;
       Acted kind words              ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0})
           [icon (picture kind) 16.0 t.muted, counted t words];
-      Ailing ailment                ↦ ailing t key (is_open state key) ailment state.zone;
+      Ailing ailment                ↦ ailing t key (is_open state key) ailment state.local;
       Noticed bulletin              ↦ bulletin_card t key (is_open state key) bulletin;
       PictureLost                   ↦ lost_picture t;
       Remarked text                 ↦
@@ -86,8 +86,8 @@ muted : Tones → Lettering
 is_open : State × Text → Bool
   state, key ↦ find state.unfolded key = Some True
 
-ailing : Tones × Text × Bool × Ailment × Zone → Element Message
-  t, key, is_open, ailment, zone ↦ diagnosed ailment zone ▷ (bulletin ↦ ailment.recovery ▷ (
+ailing : Tones × Text × Bool × Ailment × Local → Element Message
+  t, key, is_open, ailment, local ↦ diagnosed ailment local ▷ (bulletin ↦ ailment.recovery ▷ (
       Failing  ↦ bulletin_card t key is_open bulletin;
       recovery ↦ retrial t key is_open recovery bulletin))
 

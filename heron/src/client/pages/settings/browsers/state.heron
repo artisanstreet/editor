@@ -8,11 +8,10 @@ use std/data/array (array_of)
 use std/data/list (any, every, find_first)
 use std/format/json (Json)
 use std/number/integer (whole)
-use std/time/instant (instant_from_milliseconds)
-use std/time/zone (zone_from_bytes, civil_at)
+use client/local (Local, clock_at)
 use std/text/text (characters, from_characters, split_once)
 
-PairCode        = PairCode {code : Text, address : Text, expires_at : ℤ, until : Maybe Text}
+PairCode        = PairCode {code : Text, address : Text, expires_at : ℤ, until : Text}
 Pairing         = Shut ⊎ Requesting ⊎ Showing PairCode (List Text) ⊎ Lapsed ⊎ Unpaired Problem
 Coded           = Code PairCode ⊎ NoCode Text
 Removal         = Removing ⊎ Kept Problem
@@ -41,21 +40,11 @@ removal_of : Browsing × Text → Maybe Removal
       Some (_, removal) ↦ Some removal;
       None              ↦ None)
 
-code_in : Json × Maybe (Array Byte) → Maybe PairCode
-  value, zone ↦ (text_at value "code", text_at value "address", count_at value "expires_at") ▷ (
-      (Some code, Some address, Some expires_at) ↦ Some (PairCode code address expires_at (zone ▷ (
-          Some found ↦ clock_in found expires_at;
-          None       ↦ None)));
+code_in : Json × Local → Maybe PairCode
+  value, local ↦ (text_at value "code", text_at value "address", count_at value "expires_at") ▷ (
+      (Some code, Some address, Some expires_at) ↦
+          Some (PairCode code address expires_at (clock_at local expires_at));
       _ ↦ None)
-
-clock_in : Array Byte × ℤ → Maybe Text
-  source, at ↦ zone_from_bytes source ▷ (
-      ✗ _  ↦ None;
-      zone ↦ civil_at zone (instant_from_milliseconds at) ▷ (civil ↦
-          Some (two civil.hour ⧺ ":" ⧺ two civil.minute)))
-
-two : ℤ → Text
-  n ↦ n < 10 ▷ (True ↦ "0" ⧺ decimal n; False ↦ decimal n)
 
 coded : Browsing × Browsers × ℤ × Coded → Browsing
   browsing, _, turn, _           ↦ browsing
@@ -142,7 +131,7 @@ paired_with : List Text → Browsers
 pairing_after : List Text → Bool
   ids ↦ (learnt
           (coded (first {pairing = Requesting}) (paired_with ["old"]) 0
-              (Code (PairCode "a" "b" 10 None)))
+              (Code (PairCode "a" "b" 10 "")))
           (paired_with ids)).pairing
       = Shut
 

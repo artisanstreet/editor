@@ -26,7 +26,7 @@ use client/sidebar/fold as folds
 use client/sidebar/fold (Nudge)
 use client/theme (Mode, chosen_mode)
 use client/zooming (zoom_key, zoom_in, zoom_stepped)
-use client/pages/usage/errands (zone_here)
+use client/local (Locating, local_here)
 use std/format/json (Json)
 use client/pages/pages as pages
 use client/pages/pages (Page, PageErrand, PageMessage)
@@ -41,7 +41,8 @@ use client/entry/state (type EntryErrand)
 use element (Stroke)
 use session (Program, Parcel, Chrome, program, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking, Playing
+ports Connecting =
+    Joining, Couriering, Keeping, Accounting, Locating, Noting, Shelving, Speaking, Playing
 
 Desk = Desk {
     folder : Text,
@@ -178,8 +179,8 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
   folder, ae, errands, news ⇒
     owner     ← owner_of folder
     ← post news (Owned owner)
-    zone      ← zone_here ()
-    ← post news (Zoned zone)
+    local     ← local_here ()
+    ← post news (AtHome local)
     ← reread folder news
     ← post news (Paged (ToSettings (InAccount Glimpsing)))
     _         ← start (told_later reaches.unexplained (GraceOver reaches.unreached.turn) news)
