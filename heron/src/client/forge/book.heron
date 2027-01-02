@@ -1,5 +1,5 @@
 gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from, envelope_from, heard,
-    turned_to, is_running, sections, standing, page_rows, live_text, thought_key, status_key
+    turned_to, is_running, sections, standing, page_rows, first_position, live_text, thought_key, status_key
 
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
@@ -12,7 +12,7 @@ use content (inline_text)
 use item (Kind, Status)
 use json (at, count_at)
 use wire
-use std/data/list (any, find_first, sorted_by)
+use std/data/list (any, find_first, sorted, sorted_by)
 use std/data/map (Map, empty, entries, find, put, values)
 use std/data/map as maps
 use std/format/json (Json)
@@ -234,6 +234,11 @@ is_listed : Book × ℤ × Thread → Bool
 
 is_settled : Thread → Bool
   thread ↦ thread.settled_seq > 0 ∧ thread.settled_seq ≥ thread.activity_seq
+
+first_position : Page → Maybe ℤ
+  page ↦ sorted (map (page_rows page) (item ↦ item.position) ⧺ map page.work (span ↦ span.first)) ▷ (
+      first ∷ _ ↦ Some first;
+      []        ↦ None)
 
 page_rows : Page → List StoredItem
   page ↦ values page.items

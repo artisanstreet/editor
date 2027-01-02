@@ -3,7 +3,7 @@ use client/fonts (typefaces)
 use client/asking (question_here)
 use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to)
 use client/forge/courier (Errand)
-use client/program (Connecting, connected)
+use client/program (Connecting, connected, editor)
 use client/shell (view)
 use api/engine (EngineId)
 use api/model (new_model)
@@ -15,6 +15,10 @@ use client/state (State, Place, Menu, Message, first, step, config_here, asked_h
 use json (read)
 use plan (Kind)
 use screen (Room, still)
+use session (refreshed, nearing)
+use session as session
+use geometry (Point)
+use editing (Edit)
 use stage
 use std/data/bytes (lossy_text)
 use std/data/list (find_first, drop)
@@ -35,24 +39,92 @@ main : List Text → Task 𝟙 ✗ Text needs Rehearsing
     errands ← mailbox ()
     news    ← mailbox ()
     state   ← remembered folder thread
-    state   ← played (Post errands news sources) steps state
-    ⇒ drawn sources (Room (amount width) (amount height) (amount scale)) state place
+    room = Room (amount width) (amount height) (amount scale)
+    live ← played (Post errands news sources) steps (session.Live state still room None)
+    ⇒ drawn sources live place
   "live" ∷ fonts ∷ folder ∷ steps ⇒
     sources   ← typefaces fonts
     errands   ← mailbox ()
     news      ← mailbox ()
     ← post errands Load
     messenger ← start (connected folder "ae" errands news)
-    _         ← played (Post errands news sources) steps first
+    _         ← played (Post errands news sources) steps (session.Live first still (Room 1200.0 900.0 1.0) None)
     ⇒ stop messenger
   _ ⇒ ✗ "expected a picture or a live run"
 
-played : Post × List Text × State → Task State ✗ Text needs Rehearsing
-  _, [], state              ⇒ ! state
-  desk, line ∷ rest, state  ⇒
+played : Post × List Text × session.Live State → Task (session.Live State) ✗ Text needs Rehearsing
+  _, [], live              ⇒ ! live
+  desk, line ∷ rest, live  ⇒
     ← ("\n" ⧺ line ⧺ "\n") @ print
-    state ← performed desk (split_once line ":" ▷ (Some found ↦ found; None ↦ (line, ""))) state
-    ⇒ played desk rest state
+    live ← handled desk (split_once line ":" ▷ (Some found ↦ found; None ↦ (line, ""))) live
+    ⇒ played desk rest live
+
+handled : Post × (Text × Text) × session.Live State → Task (session.Live State) ✗ Text needs Rehearsing
+  desk, ("wheel", down), live ⇒
+    ⇒ touched desk [session.Wheeled (760.0, 400.0) (0.0, 0.0 - amount down)] live
+  desk, ("click", at), live ⇒
+    ⇒ touched desk
+        [session.PointerMoved (spot at) False, session.PointerDown (spot at) 1 False, session.PointerUp (spot at)] live
+  desk, ("drag", ends), live ⇒
+    (from, until) = split_once ends "-" ▷ (Some both ↦ both; None ↦ (ends, ends))
+    ⇒ touched desk
+        [
+            session.PointerMoved (spot from) False,
+            session.PointerDown (spot from) 1 False,
+            session.PointerMoved (spot until) True,
+            session.PointerUp (spot until)] live
+  desk, ("twice", at), live ⇒
+    ⇒ touched desk [session.PointerDown (spot at) 2 False, session.PointerUp (spot at)] live
+  desk, ("copy", _), live ⇒ ⇒ touched desk [session.Copying] live
+  desk, ("all", _), live ⇒ ⇒ touched desk [session.Edited ChosenAll] live
+  desk, ("move", at), live ⇒ ⇒ touched desk [session.PointerMoved (spot at) False] live
+  desk, ("draw", place), live ⇒
+    ← drawn desk.sources live place
+    ! live
+  desk, step, live ⇒
+    state ← performed desk step live.state
+    ! live {state}
+
+spot : Text → Point
+  text ↦ split_once text "," ▷ (Some (x, y) ↦ (amount x, amount y); None ↦ (0.0, 0.0))
+
+touched : Post × List session.Input × session.Live State → Task (session.Live State) ✗ Text needs Rehearsing
+  desk, inputs, live ⇒
+    (stage, kept) ← open_stage desk.sources
+    ⇒ each_touch desk stage kept inputs live
+
+each_touch : Post × Stage × Kept × List session.Input × session.Live State → Task (session.Live State) ✗ Text
+    needs Rehearsing
+  trust finishes
+  desk, stage, kept, inputs, live  ⇒
+    (stage, kept, drawn, _) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes []
+    live = refreshed live drawn ▷ (Some next ↦ next; None ↦ live)
+    live ← nearing drawn live.room.scale ▷ (
+        Some message ↦ with_step desk live message;
+        None         ↦ answer live)
+    chosen = inputs ▷ (
+        input ∷ rest ↦ each_touch_after desk stage kept rest (session.heard editor live drawn input);
+        []           ↦ untouched_by stage live)
+    ⇒ chosen
+
+untouched_by : Stage × session.Live State → Task (session.Live State) ✗ Text needs Rehearsing
+  stage, live ⇒
+    ← close_stage stage
+    ! live
+
+each_touch_after : Post × Stage × Kept × List session.Input × session.Turned State Errand
+    → Task (session.Live State) ✗ Text needs Rehearsing
+  trust finishes
+  desk, stage, kept, rest, turned  ⇒
+    ← each_posted desk.errands turned.errands
+    ← (turned.copies ▷ (Some text ↦ "copied: " ⧺ text ⧺ "\n"; None ↦ "")) @ print
+    ⇒ each_touch desk stage kept rest turned.live
+
+with_step : Post × session.Live State × Message → Task (session.Live State) needs Rehearsing
+  desk, live, message ⇒
+    state ← stepped desk live.state message
+    ! live {state}
 
 performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehearsing
   desk, ("wait", time), state ⇒
@@ -78,9 +150,6 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
   desk, ("send", _), state           ⇒ ⇒ stepped desk state Submitted
   desk, ("new", _), state            ⇒ ⇒ stepped desk state Renewed
   desk, ("stop", _), state           ⇒ ⇒ stepped desk state Halted
-  desk, ("draw", place), state       ⇒
-    ← drawn desk.sources (Room 1200.0 900.0 1.0) state place
-    ! state
   _, (name, _), _ ⇒ ✗ ("there is no step called " ⧺ name)
 
 option_at : State × ℤ → Message
@@ -150,6 +219,7 @@ told : Message → Text
   Heard (Refused why)    ↦ "refused: " ⧺ why ⧺ "\n"
   Heard (Parted why)     ↦ "parted: " ⧺ why ⧺ "\n"
   Heard (Loaded book)    ↦ "loaded " ⧺ decimal (#(values book.threads)) ⧺ " threads\n"
+  Heard (Earlier _ page) ↦ "earlier " ⧺ decimal (#page.items) ⧺ " items\n"
   Heard (Opened _ page)  ↦ "opened " ⧺ decimal (#page.items) ⧺ " items\n"
   Heard Rejoined         ↦ "listening\n"
   Heard (Made thread)    ↦ "made a thread\n"
@@ -165,10 +235,11 @@ each_posted : Mailbox Errand × List Errand → Task 𝟙
 amount : Text → F64
   text ↦ read_float text ▷ (✗ _ ↦ 1.0)
 
-drawn : List Source × Room × State × Text → Task 𝟙 ✗ Text needs Staging, write_bytes
-  sources, room, state, place ⇒
+drawn : List Source × session.Live State × Text → Task 𝟙 ✗ Text needs Staging, write_bytes
+  sources, live, place ⇒
     (stage, kept)       ← open_stage sources
-    (stage, _, _, seen) ← staged stage kept (view state) still room Bytes seen_surface
+    (stage, _, _, seen) ←
+        staged stage kept (view live.state) live.touched live.picked live.room Bytes seen_surface
     ← close_stage stage
     ⇒ (place, seen) @ write_bytes ▷ (✗ _ ✗ ("no room at " ⧺ place))
 

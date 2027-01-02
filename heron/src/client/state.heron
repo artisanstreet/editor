@@ -1,5 +1,5 @@
 gives State ⊎, Place ⊎, Menu ⊎, Message ⊎, first, step, thread_here, draft_here, config_here,
-    project_here, is_busy, asks_here, asked_here, sheet_of
+    project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -7,7 +7,7 @@ use api/thread (Config, Thread, is_unread)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
     went_back, is_last, waived, draft_key)
-use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows)
+use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows, first_position)
 use client/forge/courier (Errand)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
@@ -35,6 +35,7 @@ State   = State {
     sheets : Map Text Sheet,
     deliveries : Map Text Delivery,
     asked : Maybe Text,
+    reaching : Bool,
     now : ℤ,
     trouble : Maybe Text}
 Message = Heard News
@@ -51,6 +52,7 @@ Message = Heard News
         ⊎ Founded Text
         ⊎ Dismissed
         ⊎ Stayed
+        ⊎ Neared
         ⊎ Chose Text
         ⊎ Continued
         ⊎ SteppedBack
@@ -60,7 +62,7 @@ Message = Heard News
         ⊎ Ruled Text Decision
 
 first : State =
-    State Dark "Local" no_book Starting empty empty None Shut empty empty empty None 0 None
+    State Dark "Local" no_book Starting empty empty None Shut empty empty empty None False 0 None
 
 starting = "starting"
 
@@ -131,6 +133,7 @@ taken : State × Message → State × List Errand
           place = Reading thread,
           book = turned_to state.book thread,
           menu = Shut,
+          reaching = False,
           trouble = None},
       [Open thread])
   state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
@@ -152,6 +155,7 @@ taken : State × Message → State × List Errand
   state, Founded path           ↦ (state, [Found path])
   state, Dismissed              ↦ (state {menu = Shut}, [])
   state, Stayed                 ↦ (state, [])
+  state, Neared                 ↦ reached state
   state, Chose id               ↦ asked_here state ▷ (
       Some ask ↦ chosen state ask id;
       None     ↦ (state, []))
@@ -172,6 +176,19 @@ taken : State × Message → State × List Errand
       None     ↦ (state, []))
   state, TurnedTo item          ↦ (state {asked = Some item}, [])
   state, Ruled item decision    ↦ sending state item (Decided decision)
+
+reached : State → State × List Errand
+  state ↦ is_reachable state ▷ (
+      False ↦ (state, []);
+      True  ↦ (state.book.page ▷ (
+              Some page ↦ (first_position page, page.thread);
+              None      ↦ (None, "")))
+          ▷ (
+              (Some before, thread) ↦ (state {reaching = True}, [Older thread before]);
+              _                     ↦ (state, [])))
+
+is_reachable : State → Bool
+  state ↦ ¬ state.reaching ∧ (state.book.page ▷ (Some page ↦ page.has_more; None ↦ False))
 
 with_sheet : State × Ask × Sheet → State
   state, ask, sheet ↦ state {sheets = put state.sheets ask.item sheet}
@@ -226,8 +243,8 @@ told : State × News → State × List Errand
   state, TurnedDown item why         ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
-  state, Loaded _                    ↦ (state {trouble = None}, [])
-  state, Rejoined                    ↦ (state {trouble = None}, [])
+  state, Loaded _                    ↦ (state {trouble = None, reaching = False}, [])
+  state, Rejoined                    ↦ (state {trouble = None, reaching = False}, [])
   state, Parted _                    ↦
       (state {trouble = Some "We can't reach Artisan on this Mac. We'll keep trying."}, [])
   state, Struck now                  ↦ (state {now}, [])
@@ -241,7 +258,7 @@ told : State × News → State × List Errand
       EngineSignIn _ _ _    ↦ (state, [Survey]);
       _                     ↦ (state, []))
   state, Opened _ _                  ↦ (state, seen state ⧺ fetches state)
-  state, Earlier _ _                 ↦ fetching state
+  state, Earlier _ _                 ↦ fetching (state {reaching = False})
   state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
   state, _                           ↦ (state, [])
 
