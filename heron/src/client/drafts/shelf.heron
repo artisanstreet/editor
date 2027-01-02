@@ -1,0 +1,163 @@
+gives Shelving, ShelfNews ⊎, tended_shelf
+
+use client/drafts/draft (Draft)
+use client/drafts/kept (KeepErrand)
+use client/drafts/record (
+    Change, Reading, reading_of, drafts_in, changed, keeper_folder, host_in, no_record)
+use client/drafts/submission (submission_of)
+use files/lock (Locking, locked, unlocked)
+use files/private (Staging, stored_private)
+use json (at, read, with_member, written)
+use naming (Naming, fresh_id)
+use places/path (folder_of)
+use std/data/bytes (lossy_text)
+use std/data/list (flat_map)
+use std/format/json (Json)
+use std/system/file (LockMode, OpenFile, rename)
+use trouble (reason)
+
+ports Shelving = Locking, Staging, Naming, read_bytes
+
+ShelfNews = Unshelved {seed : Text, host : Text, drafts : List Draft, why : Maybe Text}
+          ⊎ Stamped {id : Text, submission : Json}
+          ⊎ Expired {id : Text, round : ℤ}
+          ⊎ Unkept Text
+Shelf M   = Shelf {path : Text, news : Mailbox M, told : ShelfNews → M}
+Outcome   = Done ⊎ Undone Text
+Content   = Content Text ⊎ Missing ⊎ Closed Text
+
+undo_time = 5000
+
+tended_shelf : ∀ M. Text × Mailbox KeepErrand × Mailbox M × (ShelfNews → M) → Task 𝟙 needs Shelving
+  folder, errands, news, told ⇒
+    account       ← json_in (folder ⧺ "/account.json")
+    hosts         ← json_in (folder ⧺ "/hosts.json")
+    shelf         =
+        Shelf (folder ⧺ "/kept-drafts/" ⧺ keeper_folder account ⧺ "/drafts.json") news told
+    seed          ← fresh_id ()
+    (drafts, why) ← opened shelf.path
+    ← tell shelf (Unshelved seed (host_in hosts) drafts why)
+    ⇒ tended shelf errands []
+
+json_in : Text → Task Json needs read_bytes
+  path ⇒
+    content ← path @ read_bytes ▷ (content ↦ lossy_text content; ✗ _ ↦ "")
+    ! read content ▷ (✗ _ ↦ Null)
+
+tell : ∀ M. Shelf M × ShelfNews → Task 𝟙
+  shelf, news ⇒ ⇒ post shelf.news (shelf.told news)
+
+opened : Text → Task (List Draft × Maybe Text) needs Shelving
+  path ⇒ ⇒ locked (path ⧺ ".lock") ExclusiveLock ▷ (
+      lock  ⇒ opened_within path lock;
+      ✗ why ⇒ answer ([], Some ("Artisan couldn't read the drafts kept on this device. " ⧺ why)))
+
+opened_within : Text × OpenFile → Task (List Draft × Maybe Text) needs Shelving
+  path, lock ⇒
+    content ← content_of path
+    chosen  = content ▷ (
+        Missing      ↦ answer ([], None);
+        Closed why   ↦
+            answer ([], Some ("Artisan couldn't read the drafts kept on this device. " ⧺ why));
+        Content text ↦ reading_of text ▷ (
+            Readable record ↦ answer (drafts_in record, None);
+            Unreadable      ↦ set_aside path))
+    found   ← chosen
+    ← unlocked lock
+    ! found
+
+content_of : Text → Task Content needs read_bytes
+  path ⇒ ⇒ path
+      @ read_bytes
+      ▷ (content ↦ Content (lossy_text content); ✗ NoFile _ ↦ Missing; ✗ why ↦ Closed (reason why))
+
+set_aside : Text → Task (List Draft × Maybe Text) needs Shelving
+  path ⇒
+    at    ← () @ now
+    aside = folder_of path ⧺ "/drafts-unreadable-" ⧺ decimal at ⧺ ".json"
+    why   ← (path, aside)
+        @ rename
+        ▷ (
+            _   ↦ "They were moved to " ⧺ aside ⧺ ".";
+            ✗ _ ↦ "They stay at " ⧺ path
+                ⧺ ", and new drafts can't be saved until that file is moved.")
+    ! ([], Some ("The drafts kept on this device couldn't be read. " ⧺ why))
+
+tended : ∀ M. Shelf M × Mailbox KeepErrand × List Change → Task 𝟙 needs Shelving
+  trust finishes
+  shelf, errands, waiting  ⇒
+    all           ← letters errands
+    (fresh, news) ← each_read shelf all [] []
+    changes       = waiting ⧺ fresh
+    done          ← changes ▷ ([] ↦ answer Done; _ ↦ kept shelf.path changes)
+    ← done ▷ (Done ↦ answer (); Undone why ↦ tell shelf (Unkept why))
+    ← each_told shelf news
+    ⇒ tended shelf errands (done ▷ (Done ↦ []; Undone _ ↦ changes))
+
+each_told : ∀ M. Shelf M × List ShelfNews → Task 𝟙
+  _, []               ⇒ ! ()
+  shelf, next ∷ rest  ⇒
+    ← tell shelf next
+    ⇒ each_told shelf rest
+
+each_read : ∀ M. Shelf M × List KeepErrand × List Change × List ShelfNews
+    → Task (List Change × List ShelfNews) needs Naming, sleep
+  _, [], changes, news                        ⇒ ! (reverse changes, reverse news)
+  shelf, Store id json ∷ rest, changes, news  ⇒
+    ⇒ each_read shelf rest (Put id json ∷ without changes id) news
+  shelf, Erase id ∷ rest, changes, news ⇒
+    ⇒ each_read shelf rest (Drop id ∷ without changes id) news
+  shelf, Doom id round ∷ rest, changes, news ⇒
+    _ ← start (rung shelf id round)
+    ⇒ each_read shelf rest changes news
+  shelf, Stamp id json outgoing host before ∷ rest, changes, news ⇒
+    item       ← fresh_id ()
+    thread     ← fresh_id ()
+    submission = submission_of outgoing before item thread
+    ⇒ each_read shelf rest (Put id (posted json host submission) ∷ without changes id)
+        (Stamped id submission ∷ news)
+
+without : List Change × Text → List Change
+  changes, id ↦ keep changes (Put other _ ↦ other ≠ id; Drop other ↦ other ≠ id)
+
+posted : Json × Text × Json → Json
+  json, host, submission ↦ with_member json "post"
+      (Obj [
+          ("host", Str host),
+          ("submission", submission),
+          ("sent", at json "body"),
+          ("released", Flag False)])
+
+rung : ∀ M. Shelf M × Text × ℤ → Task 𝟙 needs sleep
+  shelf, id, round ⇒
+    ← undo_time @ sleep
+    ⇒ tell shelf (Expired id round)
+
+kept : Text × List Change → Task Outcome needs Shelving
+  path, changes ⇒ ⇒ locked (path ⧺ ".lock") ExclusiveLock ▷ (
+      lock  ⇒ kept_within path changes lock;
+      ✗ why ⇒ answer (Undone why))
+
+kept_within : Text × List Change × OpenFile → Task Outcome needs Shelving
+  path, changes, lock ⇒
+    content ← content_of path
+    done    ← rewritten path changes (content ▷ (
+        Missing      ↦ Readable no_record;
+        Content text ↦ reading_of text;
+        Closed _     ↦ Unreadable))
+    ← unlocked lock
+    ! done
+
+rewritten : Text × List Change × Reading → Task Outcome needs Shelving
+  path, _, Unreadable             ⇒ ! Undone (path ⧺ " can't be read, so it is left as it is.")
+  path, changes, Readable record  ⇒
+    (after, unused) = changed record changes
+    done            ← stored_private path (bytes (written after)) ▷ (_ ↦ Done; ✗ why ↦ Undone why)
+    ← done ▷ (Done ↦ each_removed (folder_of path ⧺ "/images/") unused; Undone _ ↦ answer ())
+    ! done
+
+each_removed : Text × List Text → Task 𝟙 needs remove
+  _, []                 ⇒ ! ()
+  folder, image ∷ rest  ⇒
+    ← (folder ⧺ image ⧺ ".webp") @ remove ▷ (✗ _ ↦ ())
+    ⇒ each_removed folder rest

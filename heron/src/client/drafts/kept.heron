@@ -1,0 +1,219 @@
+gives Kept ⊎, KeepErrand ⊎, nothing_kept, is_ready, at_hand, unshelved, noted, stashed, resumed,
+    handed_over, posted, accepted, returned, doomed, spared, expired, unfinished, is_doomed,
+    interrupted_at, contents_at, set_off, ready_texts
+
+use client/drafts/draft (
+    Draft, Home, Standing, Contents, Post, blank_draft, draft_json, key_of, with_contents,
+    with_home, is_vacant, has_content, post_of, with_post, without_post, promoted, summary)
+use client/drafts/submission (Outgoing, Goal)
+use std/data/list (any, find_first, flat_map, sorted_by)
+use std/data/map (Map, empty, find, has, put, values)
+use std/data/map as maps
+use std/format/json (Json)
+use std/number/integer (larger)
+
+Kept       = Kept {
+    seed : Text,
+    made : ℤ,
+    host : Text,
+    drafts : Map Text Draft,
+    doomed : Map Text ℤ,
+    is_fanned : Bool}
+KeepErrand = Store {id : Text, json : Json}
+           ⊎ Erase Text
+           ⊎ Stamp {id : Text, json : Json, outgoing : Outgoing, host : Text, before : Maybe Json}
+           ⊎ Doom {id : Text, round : ℤ}
+
+nothing_kept : Kept = Kept "" 0 "" empty empty False
+
+is_ready : Kept → Bool
+  kept ↦ kept.seed ≠ ""
+
+at_hand : Kept × Text → Maybe Draft
+  kept, key ↦ find_first (values kept.drafts) (d ↦ d.standing = AtHand ∧ key_of d.home = key)
+
+contents_at : Kept × Text → Contents
+  kept, key ↦ at_hand kept key ▷ (Some draft ↦ draft.contents; None ↦ Contents "" None None)
+
+ready_texts : Kept → List (Text × Contents)
+  kept ↦ flat_map (values kept.drafts) (draft ↦ (draft.standing, interrupted kept draft) ▷ (
+      (AtHand, None) ↦ [(key_of draft.home, draft.contents)];
+      _              ↦ []))
+
+unshelved : Kept × Text × Text × List Draft → Kept × List KeepErrand
+  kept, seed, host, found ↦
+      tidied (kept {seed, host, drafts = fold (typed ⧺ found) empty with_draft}) typed
+      where newest = fold found 0 (at, draft ↦ larger at draft.edited_at),
+            typed  = map (values kept.drafts) (draft ↦
+                draft {id = seed ⧺ draft.id, edited_at = larger draft.edited_at (newest + 1)})
+
+with_draft : Map Text Draft × Draft → Map Text Draft
+  drafts, draft ↦ put drafts draft.id draft
+
+tidied : Kept × List Draft → Kept × List KeepErrand
+  kept, typed ↦ fold (values kept.drafts) (kept, map typed store) ((now, errands), draft ↦
+      draft.standing = AtHand ∧ is_later now draft ▷ (
+          False ↦ (now, errands);
+          True  ↦
+              kept_as now (draft {standing = Stashed}) ▷ ((next, more) ↦ (next, errands ⧺ more))))
+
+is_later : Kept × Draft → Bool
+  kept, draft ↦ any (values kept.drafts) (other ↦
+      other.id ≠ draft.id
+          ∧ other.standing = AtHand
+          ∧ key_of other.home = key_of draft.home
+          ∧ (other.edited_at > draft.edited_at
+              ∨ other.edited_at = draft.edited_at ∧ other.id > draft.id))
+
+store : Draft → KeepErrand
+  draft ↦ Store draft.id (draft_json draft)
+
+kept_as : Kept × Draft → Kept × List KeepErrand
+  kept, draft ↦ is_vacant draft ▷ (
+      True  ↦ dropped kept draft.id;
+      False ↦ (kept {drafts = put kept.drafts draft.id draft}, [store draft]))
+
+dropped : Kept × Text → Kept × List KeepErrand
+  kept, id ↦
+      (kept {drafts = maps.drop kept.drafts id, doomed = maps.drop kept.doomed id}, [Erase id])
+
+stamp_of : Kept × ℤ → ℤ
+  kept, now ↦ fold (values kept.drafts) now (at, draft ↦ larger at (draft.edited_at + 1))
+
+noted : Kept × Home × Contents × ℤ → Kept × List KeepErrand
+  kept, home, contents, now ↦ at_hand kept (key_of home) ▷ (
+      Some draft ↦ draft.contents = contents ▷ (
+          True  ↦ (kept, []);
+          False ↦ kept_as kept (with_contents draft contents (stamp_of kept now)));
+      None       ↦ contents = Contents "" None None ▷ (
+          True  ↦ (kept, []);
+          False ↦ kept_as (kept {made = kept.made + 1})
+              (with_contents (blank_draft id home) contents (stamp_of kept now))))
+      where id = kept.seed ⧺ "-" ⧺ decimal (kept.made + 1)
+
+stashed : Kept × Text → Kept × List KeepErrand
+  kept, key ↦ at_hand kept key ▷ (
+      Some draft ↦ has_content draft ▷ (
+          True  ↦ kept_as kept (draft {standing = Stashed});
+          False ↦ (kept, []));
+      None       ↦ (kept, []))
+
+cleared : Kept × Text → Kept × List KeepErrand
+  kept, key ↦ at_hand kept key ▷ (
+      Some draft ↦ has_content draft ▷ (
+          True  ↦ kept_as kept (draft {standing = Stashed});
+          False ↦ dropped kept draft.id);
+      None       ↦ (kept, []))
+
+resumed : Kept × Draft × Home → Kept × List KeepErrand
+  kept, draft, home ↦ draft.standing = AtHand ∧ key_of draft.home = key_of home ▷ (
+      True  ↦ (spared kept draft.id, []);
+      False ↦
+          cleared kept (key_of home) ▷ ((open, first) ↦
+          kept_as (spared open draft.id) (with_home (draft {standing = AtHand}) home)
+          ▷ ((next, more) ↦ (next, first ⧺ more))))
+
+handed_over : Kept × Text × Outgoing → Kept × List KeepErrand
+  kept, key, outgoing ↦ at_hand kept key ▷ (
+      Some draft ↦ (
+          kept {drafts = put kept.drafts draft.id (draft {standing = Leaving})},
+          [Stamp draft.id (draft_json draft) outgoing kept.host (post_of draft ▷ (
+              Some post ↦ post.host = kept.host ▷ (True ↦ Some post.submission; False ↦ None);
+              None      ↦ None))]);
+      None       ↦ (kept, []))
+
+posted : Kept × Text × Json → Kept
+  kept, id, submission ↦ find kept.drafts id ▷ (
+      Some draft ↦
+          kept {drafts = put kept.drafts id (with_post draft (Post kept.host submission False))};
+      None       ↦ kept)
+
+interrupted_at : Kept × Text → Maybe (Draft × Json)
+  kept, key ↦ at_hand kept key ▷ (Some draft ↦ interrupted kept draft; None ↦ None)
+
+interrupted : Kept × Draft → Maybe (Draft × Json)
+  kept, draft ↦ post_of draft ▷ (
+      Some post ↦ ¬ post.is_released ∧ post.host = kept.host ▷ (
+          True  ↦ Some (draft, post.submission);
+          False ↦ None);
+      None      ↦ None)
+
+set_off : Kept × Draft → Kept
+  kept, draft ↦ kept {drafts = put kept.drafts draft.id (draft {standing = Leaving})}
+
+accepted : Kept × Text → Kept × List KeepErrand
+  kept, id ↦ find kept.drafts id ▷ (
+      Some draft ↦ promoted draft ▷ (Some next ↦ back_at_hand kept next; None ↦ dropped kept id);
+      None       ↦ (kept, []))
+
+returned : Kept × Text → Kept × List KeepErrand
+  kept, id ↦ find kept.drafts id ▷ (
+      Some draft ↦ back_at_hand kept (post_of draft ▷ (
+          Some post ↦ with_post draft (post {is_released = True});
+          None      ↦ without_post draft));
+      None       ↦ (kept, []))
+
+back_at_hand : Kept × Draft → Kept × List KeepErrand
+  kept, draft ↦ at_hand kept (key_of draft.home) ▷ (
+      None       ↦ kept_as kept (draft {standing = AtHand});
+      Some other ↦ has_content other ▷ (
+          True  ↦ kept_as kept (draft {standing = Stashed});
+          False ↦
+              dropped kept other.id ▷ ((open, first) ↦
+              kept_as open (draft {standing = AtHand}) ▷ ((next, more) ↦ (next, first ⧺ more)))))
+
+doomed : Kept × Text → Kept × List KeepErrand
+  kept, id ↦ (kept {made = round, doomed = put kept.doomed id round}, [Doom id round])
+      where round = kept.made + 1
+
+spared : Kept × Text → Kept
+  kept, id ↦ kept {doomed = maps.drop kept.doomed id}
+
+is_doomed : Kept × Text → Bool
+  kept, id ↦ has kept.doomed id
+
+expired : Kept × Text × ℤ → Kept × List KeepErrand
+  kept, id, round ↦ find kept.doomed id = Some round ▷ (True ↦ dropped kept id; False ↦ (kept, []))
+
+unfinished : Kept × Maybe Text → List Draft
+  kept, shown ↦ sorted_by
+      (keep (values kept.drafts) (d ↦
+          has_content d
+              ∧ (d.standing ▷ (
+                  Stashed ↦ True;
+                  Leaving ↦ False;
+                  AtHand  ↦ shown ≠ Some (key_of d.home)))))
+      (a, b ↦ a.edited_at > b.edited_at ∨ a.edited_at = b.edited_at ∧ a.id ≥ b.id)
+
+Act = Type Text ⊎ Stash ⊎ Send ⊎ Land Text ⊎ Fail Text ⊎ Open Text ⊎ Discard Text
+
+after : List Act → Text × List Text
+  acts ↦ fold acts (nothing_kept {seed = "s", host = "h"}) acted ▷ (kept ↦
+      ((contents_at kept "t").text, map (unfinished kept (Some "t")) summary))
+
+acted : Kept × Act → Kept
+  kept, act ↦ left (act ▷ (
+      Type text  ↦ noted kept home (Contents text None None) 0;
+      Stash      ↦ stashed kept "t";
+      Send       ↦ handed_over kept "t" (Outgoing (ToThread "t") "" [] None);
+      Land id    ↦ accepted kept id;
+      Fail id    ↦ returned (posted kept id (Obj [])) id;
+      Open id    ↦ find kept.drafts id ▷ (Some draft ↦ resumed kept draft home; None ↦ (kept, []));
+      Discard id ↦ expired (left (doomed kept id)) id (kept.made + 1)))
+      where home = InThread "h" "t"
+
+left : Kept × List KeepErrand → Kept
+  kept, _ ↦ kept
+
+test after from "editor-composer tests/composer/persistence.rs"
+  [Type "a"]                               ↦ ("a", [])
+  [Type "a", Type ""]                      ↦ ("", [])
+  [Type "a", Stash]                        ↦ ("", ["a"])
+  [Type "a", Stash, Type "b", Stash]       ↦ ("", ["b", "a"])
+  [Type "a", Stash, Type "b", Open "s-1"]  ↦ ("a", ["b"])
+  [Type "a", Stash, Discard "s-1"]         ↦ ("", [])
+  [Type "a", Send]                         ↦ ("", [])
+  [Type "a", Send, Land "s-1"]             ↦ ("", [])
+  [Type "a", Send, Fail "s-1"]             ↦ ("a", [])
+  [Type "a", Send, Type "b", Fail "s-1"]   ↦ ("b", ["a"])
+  [Type "a", Send, Type "b", Land "s-1"]   ↦ ("b", [])

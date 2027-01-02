@@ -1,5 +1,7 @@
 gives Connecting, editor, connected
 
+use client/drafts/kept (KeepErrand)
+use client/drafts/shelf (Shelving, tended_shelf)
 use client/forge/book (News)
 use client/forge/courier (Errand, Couriering, couriered)
 use client/forge/places (Noting, turned_to_host)
@@ -14,9 +16,14 @@ use client/talk/outline (Steer, steered)
 use json (text_at)
 use session (Program, Chrome, program, Stroke, SystemAsk)
 
-ports Connecting = Joining, Couriering, Keeping, Noting
+ports Connecting = Joining, Couriering, Keeping, Noting, Shelving
 
-Desk = Desk {folder : Text, ae : Text, for_forge : Mailbox Errand, messenger : Running 𝟙}
+Desk = Desk {
+    folder : Text,
+    ae : Text,
+    for_shelf : Mailbox KeepErrand,
+    for_forge : Mailbox Errand,
+    messenger : Running 𝟙}
 
 editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0) first view step) {
     smallest = (720.0, 480.0),
@@ -71,19 +78,21 @@ is_covered : State → Bool
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
-    owner ← owner_of folder
+    owner     ← owner_of folder
     ← post news (Owned owner)
     ← preferences_in folder ▷ (
         found ⇒ post news (Preferred found);
         ✗ why ⇒ post news (Heard (Refused why)))
-    desk  ← manned folder ae news
+    for_shelf ← mailbox ()
+    _         ← start (tended_shelf folder for_shelf news (told ↦ Shelf told))
+    desk      ← manned folder ae for_shelf news
     ⇒ handed_out desk errands news
 
-manned : Text × Text × Mailbox Message → Task Desk needs Connecting
-  folder, ae, news ⇒
+manned : Text × Text × Mailbox KeepErrand × Mailbox Message → Task Desk needs Connecting
+  folder, ae, for_shelf, news ⇒
     for_forge ← mailbox ()
     messenger ← start (joined_up folder ae for_forge news)
-    ! Desk folder ae for_forge messenger
+    ! Desk folder ae for_shelf for_forge messenger
 
 joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
@@ -116,9 +125,12 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
         _     ⇒ answer ();
         ✗ why ⇒ post news (Heard (Refused why)))
     ← stop desk.messenger
-    next ← manned desk.folder desk.ae news
+    next ← manned desk.folder desk.ae desk.for_shelf news
     ← post next.for_forge Load
     ! next
+  desk, ForShelf errand, _ ⇒
+    ← post desk.for_shelf errand
+    ! desk
   desk, errand, _ ⇒
     ← post desk.for_forge errand
     ! desk

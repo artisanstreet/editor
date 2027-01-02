@@ -1,10 +1,12 @@
 gives Errand ⊎, Amendment ⊎, Couriering, couriered, page_size
 
-use api/message (SendMessage, NewThread, Steer, message_json, message_styles)
+use api/message (message_styles)
 use api/page (WorkSpan)
 use api/engine (engine_name)
 use api/thread (Config, thread_styles)
 use client/asking (Verdict, verdict_json)
+use client/drafts/kept (KeepErrand)
+use client/drafts/submission (Parcel, parcel_from)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
@@ -30,8 +32,8 @@ Errand = Load
        ⊎ Older {thread : Text, before : ℤ, count : ℤ}
        ⊎ Fetch Text WorkSpan
        ⊎ Skim Text
-       ⊎ Say {thread : Text, text : Text, config : Maybe Config}
-       ⊎ Begin {project : Text, config : Config, text : Text}
+       ⊎ Deliver {draft : Text, submission : Json}
+       ⊎ ForShelf KeepErrand
        ⊎ Halt Text
        ⊎ Settle Text Verdict
        ⊎ LookUp Text
@@ -223,18 +225,11 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Skim thread ⇒
     value ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector")
     ! Some (Skimmed thread (markers_from value))
-  desk, Say thread text config ⇒
-    id ← fresh_id ()
-    _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text config)
-    ! None
-  desk, Begin project config text ⇒
-    thread ← fresh_id ()
-    _      ← sent desk.link "POST" "/threads"
-        (encoded (NewThread thread project config None None None) shape message_styles)
-    id     ← fresh_id ()
-    _      ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text None)
-    ! Some (Made thread)
-  desk, Halt thread ⇒
+  desk, Deliver draft submission  ⇒ ⇒ delivered desk.link submission ▷ (
+      None        ⇒ answer (Some (Passed draft));
+      Some thread ⇒ tell_first desk (Passed draft) (Made thread);
+      ✗ why       ⇒ answer (Some (Bounced draft why)))
+  desk, Halt thread               ⇒
     _ ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/cancel") (Obj [])
     ! None
   desk, Settle item verdict ⇒
@@ -278,8 +273,31 @@ amended : Text × Amendment → Text × Text × Json
       Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
       where path = "/threads/" ⧺ thread
 
-message : Text × Text × Maybe Config → Json
-  id, text, config ↦ message_json (SendMessage id text [] config None Queue)
+delivered : Link × Json → Task (Maybe Text) ✗ Text needs Linking
+  link, submission ⇒ ⇒ parcel_from submission ▷ (
+      Some parcel ↦ delivered_parcel link parcel;
+      None        ↦ failed "The message this draft was sent with can't be read.")
+
+failed : ∀ A. Text → Task A ✗ Text
+  why ⇒ ✗ why
+
+delivered_parcel : Link × Parcel → Task (Maybe Text) ✗ Text needs Linking
+  link, parcel ⇒
+    ← parcel.create ▷ (Some create ↦ created link create; None ↦ answer ())
+    _ ← sent link "POST"
+        ("/threads/" ⧺ parcel.thread ⧺ (parcel.is_queued ▷ (True ↦ "/queue"; False ↦ "/messages")))
+        parcel.message
+    ! parcel.create ▷ (Some _ ↦ Some parcel.thread; None ↦ None)
+
+created : Link × Json → Task 𝟙 ✗ Text needs Linking
+  link, create ⇒
+    _ ← sent link "POST" "/threads" create
+    ! ()
+
+tell_first : ∀ M. Post M × News × News → Task (Maybe News)
+  desk, first, second ⇒
+    ← tell desk first
+    ! Some second
 
 watched : ∀ M. Post M × Watch → Task Watch needs Couriering
   desk, watch ⇒

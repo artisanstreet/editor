@@ -53,6 +53,8 @@ News     = Loaded Book
          ⊎ Came Envelope
          ⊎ Surveyed (List Offer) (List Metered)
          ⊎ Made Text
+         ⊎ Passed Text
+         ⊎ Bounced {draft : Text, why : Text}
          ⊎ Settled Project
          ⊎ Struck ℤ
          ⊎ Parted Text

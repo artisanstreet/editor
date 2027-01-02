@@ -1,0 +1,128 @@
+gives Change ⊎, Reading ⊎, reading_of, drafts_in, changed, keeper_folder, host_in, no_record
+
+use client/drafts/draft (Draft, draft_from)
+use json (at, items_at, read, text_at, with_member, written)
+use std/data/bytes (lossy_text)
+use std/data/list (any, every, flat_map, unique_by)
+use std/encoding/hex (to_hex)
+use std/format/json (Json)
+use std/text/text (characters)
+
+Change  = Put {id : Text, json : Json} ⊎ Drop Text
+Reading = Readable Json ⊎ Unreadable
+
+no_record = Obj []
+
+reading_of : Text → Reading
+  content ↦ read content
+      ▷ (✗ _ ↦ Null)
+      ▷ (
+          Obj members ↦ at (Obj members) "drafts" ▷ (
+              Obj _ ↦ Readable (Obj members);
+              Null  ↦ Readable (Obj members);
+              _     ↦ Unreadable);
+          _           ↦ Unreadable)
+
+members_of : Json → List (Text × Json)
+  Obj members  ↦ members
+  _            ↦ []
+
+drafts_in : Json → List Draft
+  record ↦ flat_map (members_of (at record "drafts")) ((id, json) ↦ draft_from id json ▷ (
+      Some draft ↦ [draft];
+      None       ↦ []))
+
+changed : Json × List Change → Json × List Text
+  record, changes ↦
+      (with_member (with_member record "drafts" (Obj after)) "images" (Arr (map left Str)), unused)
+      where before = members_of (at record "drafts"),
+            after  = fold changes before with_change,
+            gone   = keep before ((id, _) ↦ ¬ any after ((other, _) ↦ other = id)),
+            used   = flat_map after ((_, json) ↦ images_of json),
+            unused = keep (unique_by (flat_map gone ((_, json) ↦ images_of json)) (image ↦ image))
+                (image ↦ is_digest image ∧ ¬ any used (other ↦ other = image)),
+            left   = keep (texts_at record "images") (image ↦ ¬ any unused (other ↦ other = image))
+
+with_change : List (Text × Json) × Change → List (Text × Json)
+  drafts, Put id json  ↦ any drafts ((other, _) ↦ other = id) ▷ (
+      True  ↦ map drafts ((other, old) ↦ (other, other = id ▷ (True ↦ json; False ↦ old)));
+      False ↦ drafts ⧺ [(id, json)])
+  drafts, Drop id      ↦ keep drafts ((other, _) ↦ other ≠ id)
+
+texts_at : Json × Text → List Text
+  value, name ↦ items_at value name ▷ (
+      Some all ↦ flat_map all (Str text ↦ [text]; _ ↦ []);
+      None     ↦ [])
+
+images_of : Json → List Text
+  draft ↦ body_images (at draft "body") ⧺ body_images (at (at draft "post") "sent")
+
+body_images : Json → List Text
+  trust finishes
+  body  ↦ texts_at body "images"
+      ⧺ (items_at body "follow_ups" ▷ (Some more ↦ flat_map more body_images; None ↦ []))
+
+is_digest : Text → Bool
+  name ↦ #(bytes name) = 64
+      ∧ every (characters name) (letter ↦ code letter ∈ 48‥57 ∨ code letter ∈ 97‥102)
+
+keeper_folder : Json → Text
+  account ↦ (is_standalone (at account "local"), text_at (at account "profile") "account_id") ▷ (
+      (False, Some id) ↦ "account-" ⧺ to_hex (bytes id);
+      _                ↦ "local")
+
+is_standalone : Json → Bool
+  Str "setting_up"  ↦ True
+  value             ↦ at value "active" ≠ Null
+
+host_in : Json → Text
+  hosts ↦ text_at hosts "last" ▷ (
+      Some id ↦ id;
+      None    ↦ items_at hosts "hosts" ▷ (
+          Some (host ∷ _) ↦ text_at host "id" ▷ (Some id ↦ id; None ↦ local);
+          _               ↦ local))
+
+local = "local"
+
+folder_of : Text → Text
+  account ↦ keeper_folder (read account ▷ (✗ _ ↦ Null))
+
+test folder_of from
+    "editor-composer src/composer/shelf.rs and editor-core src/core/account/local.rs"
+  "{}"  ↦ "local"
+  "{\"profile\":{\"account_id\":\"ada\"}}"                           ↦ "account-616461"
+  "{\"local\":\"setting_up\",\"profile\":{\"account_id\":\"ada\"}}"  ↦ "local"
+  "{\"local\":{\"active\":{\"marketplace\":true}},\"profile\":{\"account_id\":\"ada\"}}"  ↦ "local"
+  "{\"local\":{\"upgrading\":{\"marketplace\":true}},\"profile\":{\"account_id\":\"ada\"}}"  ↦
+      "account-616461"
+
+after_drop : List (Text × List Text) → Text × List Text
+  drafts ↦ changed
+          (Obj [
+              (
+                  "drafts",
+                  Obj
+                      (map drafts ((id, images) ↦ (
+                          id,
+                          Obj [
+                              ("body", Obj [("images", Arr (map images Str))]),
+                              ("odd", Flag True)])))),
+              (
+                  "images",
+                  Arr
+                      (map (unique_by (flat_map drafts ((_, images) ↦ images)) (image ↦ image))
+                          Str))])
+          [Drop "a"]
+      ▷ ((record, unused) ↦ (written record, unused))
+
+one = "0000000000000000000000000000000000000000000000000000000000000001"
+
+two = "0000000000000000000000000000000000000000000000000000000000000002"
+
+test after_drop from
+    "editor-composer tests/composer/shelf.rs, a_forgotten_draft_takes_its_image_along"
+  [("a", [one, two]), ("b", [two])]  ↦ (
+      "{\"drafts\":{\"b\":{\"body\":{\"images\":[\"" ⧺ two ⧺ "\"]},\"odd\":true}},\"images\":[\""
+          ⧺ two ⧺ "\"]}",
+      [one])
+  [("a", ["../../hosts"])]           ↦ ("{\"drafts\":{},\"images\":[\"../../hosts\"]}", [])
