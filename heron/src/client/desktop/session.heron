@@ -1,0 +1,461 @@
+gives Following, Letter ⊎, followed
+
+use client/desktop/news (DesktopNews, Finish, Status)
+use client/desktop/orders (Order, Parcel, Wish, packed, queued, taken)
+use client/desktop/studio (Health, Painting, Work, healthy, painting)
+use client/desktop/visit (
+    Act, Flight, Visit, answer_limit, arrived, departed, hurried, late, learned, newest, next_act,
+    opening, watch_of, watched)
+use client/forge/fault (Breakdown, Fault)
+use client/forge/link (Link, Linking, exchanged, unreadable)
+use client/forge/pictures as pictures
+use desktop/answer (Answer, Picture, Report, Shape, answer_in, answer_words, picture_bytes)
+use desktop/clip (ClipContent, item_from)
+use desktop/envelope (Envelope, Misfit, blob_in, misfit_words, opened, sealed)
+use desktop/event (Event)
+use desktop/failure (Notice, Refusal)
+use desktop/machine (Machine)
+use desktop/request (Command, Request, Watch, protocol, request_json)
+use photo (photo)
+use std/data/list (find_first)
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+
+ports Following = Linking, Painting, now, sleep
+
+Letter = Sent Order ⊎ Wished Wish ⊎ Relinked Link ⊎ Landed Landing ⊎ Drew Health ⊎ Quit
+
+Came = Came {answer : Answer, blobs : List (Array Byte)}
+     ⊎ Absent
+     ⊎ Lost Breakdown
+     ⊎ Mute
+     ⊎ Garbled Text
+
+Landing = Landing {ticket : ℤ, came : Came}
+
+Call = Call {ticket : ℤ, content : Array Byte}
+
+Wire = Wire {calls : Mailbox Call, runner : Running 𝟙}
+
+Desk = Desk {name : Text, inbox : Mailbox Letter, easel : Mailbox Work, tell : DesktopNews → Task 𝟙}
+
+Hands = Hands {
+    link : Link,
+    looking : Wire,
+    talking : Wire,
+    orders : List Order,
+    wish : Wish,
+    health : Health,
+    drawing : ℤ,
+    tickets : ℤ,
+    is_open : Bool,
+    told : Maybe Status}
+
+Ending = Left ⊎ Gone ⊎ Over Finish
+
+Round = Round {hands : Hands, visit : Visit, ending : Maybe Ending}
+
+resume_limit = 60000
+
+first_pause = 250
+
+longest_pause = 2000
+
+expired_again = 5000
+
+most_drawing = 2
+
+session_path = "/desktop/session"
+
+followed : Link × Text × Wish × Mailbox Letter × (DesktopNews → Task 𝟙) → Task 𝟙 needs Following
+  link, name, wish, inbox, tell ⇒
+    easel   ← mailbox ()
+    _       ← start (painting easel tell (health ↦ post inbox (Drew health)))
+    looking ← wired link inbox
+    talking ← wired link inbox
+    ⇒ held (Desk name inbox easel tell) (Hands link looking talking [] wish healthy 0 0 True None)
+        False
+
+wired : Link × Mailbox Letter → Task Wire needs Following
+  link, inbox ⇒
+    calls  ← mailbox ()
+    runner ← start (serving link calls inbox)
+    ! Wire calls runner
+
+serving : Link × Mailbox Call × Mailbox Letter → Task 𝟙 needs Following
+  trust finishes
+  link, calls, inbox  ⇒
+    all ← letters calls
+    ← each_served link inbox all
+    ⇒ serving link calls inbox
+
+each_served : Link × Mailbox Letter × List Call → Task 𝟙 needs Following
+  _, _, []                                 ⇒ ! ()
+  link, inbox, Call ticket content ∷ rest  ⇒
+    came ← exchanged link session_path content ▷ (
+        status, found ↦ came_in status found;
+        ✗ breakdown   ↦ Lost breakdown)
+    ← post inbox (Landed (Landing ticket came))
+    ⇒ each_served link inbox rest
+
+came_in : ℤ × Array Byte → Came
+  200, content  ↦ read_answer content ▷ (came ↦ came; ✗ why ↦ Garbled why)
+  404, _        ↦ Absent
+  405, _        ↦ Absent
+  status, _     ↦ Lost (Breakdown Faulty (unreadable status))
+
+read_answer : Array Byte → Came ✗ Text
+  content ↦ opened content ▷ (envelope ↦ Came (answer_in envelope.message) envelope.blobs)
+
+finish_of : Text × Came → Finish
+  _, Came (Denied refusal) _  ↦ Refused refusal
+  asked, Came other _         ↦
+      Confused ("the computer answered " ⧺ answer_words other ⧺ " to " ⧺ asked)
+  _, Absent                   ↦ Outdated
+  _, Lost breakdown           ↦ Unreached breakdown
+  _, Mute                     ↦ Silent
+  _, Garbled why              ↦ Confused why
+
+is_passing : Came → Bool
+  Lost _  ↦ True
+  Absent  ↦ True
+  Mute    ↦ True
+  _       ↦ False
+
+ended : Desk × Hands × Finish → Task 𝟙
+  desk, hands, finish ⇒ ⇒ hands.is_open ▷ (True ↦ desk.tell (Finished finish); False ↦ answer ())
+
+held : Desk × Hands × Bool → Task 𝟙 needs Following
+  trust finishes
+  desk, hands, is_resumed  ⇒
+    started                  ← () @ now
+    (hands, met, round_trip) ← greeted desk hands is_resumed started first_pause
+    ⇒ met ▷ (
+        Some finish ↦ ended desk hands finish;
+        None        ↦ entering desk hands is_resumed started round_trip)
+
+greeted : Desk × Hands × Bool × ℤ × ℤ → Task (Hands × Maybe Finish × ℤ) needs Following
+  trust finishes
+  desk, hands, is_resumed, started, pause  ⇒
+    before        ← () @ now
+    (hands, came) ← asked desk hands (Hello protocol protocol)
+    after         ← () @ now
+    ⇒ came ▷ (
+        Came (Welcomed machine) _ ↦ welcomed desk hands machine (after - before);
+        _                         ↦ is_passing came
+                ∧ came ≠ Absent
+                ∧ is_resumed
+                ∧ hands.is_open
+                ∧ after - started < resume_limit
+            ▷ (
+                True  ↦ greeted_later desk hands started pause;
+                False ↦ answer (hands, Some (finish_of "hello" came), 0)))
+
+greeted_later : Desk × Hands × ℤ × ℤ → Task (Hands × Maybe Finish × ℤ) needs Following
+  trust finishes
+  desk, hands, started, pause  ⇒
+    hands ← rested desk hands pause
+    ⇒ greeted desk hands True started (smaller longest_pause (pause * 2))
+
+welcomed : Desk × Hands × Machine × ℤ → Task (Hands × Maybe Finish × ℤ)
+  desk, hands, machine, round_trip ⇒
+    ← desk.tell (Linked machine)
+    ! (hands, None, round_trip)
+
+entering : Desk × Hands × Bool × ℤ × ℤ → Task 𝟙 needs Following
+  trust finishes
+  desk, hands, is_resumed, started, round_trip  ⇒
+    (hands, came) ← asked desk hands (Open protocol desk.name)
+    ⇒ came ▷ (
+        Came (Entered session) _ ↦
+            visiting desk hands (opening session round_trip started is_resumed) started;
+        Lost _ ↦ is_resumed ∧ hands.is_open ▷ (
+            True  ↦ entering_later desk hands;
+            False ↦ ended desk hands (finish_of "open" came));
+        _      ↦ ended desk hands (finish_of "open" came))
+
+entering_later : Desk × Hands → Task 𝟙 needs Following
+  trust finishes
+  desk, hands  ⇒
+    hands ← rested desk hands first_pause
+    ⇒ held desk hands True
+
+visiting : Desk × Hands × Visit × ℤ → Task 𝟙 needs Following
+  trust finishes
+  desk, hands, visit, started  ⇒
+    (hands, visit, ending) ← attended desk hands visit
+    at                     ← () @ now
+    ⇒ ending ▷ (
+        Left                   ↦ quitting desk hands visit.session;
+        Gone                   ↦ resuming desk hands;
+        Over (Refused Expired) ↦ visit.is_inside ∧ at - started ≥ expired_again ▷ (
+            True  ↦ resuming desk hands;
+            False ↦ ended desk hands (Refused Expired));
+        Over finish            ↦ ended desk hands finish)
+
+resuming : Desk × Hands → Task 𝟙 needs Following
+  trust finishes
+  desk, hands  ⇒
+    ← desk.tell Interrupted
+    hands ← rewired desk (hands {told = None})
+    ⇒ held desk hands True
+
+quitting : Desk × Hands × Text → Task 𝟙 needs Following
+  desk, hands, session ⇒
+    _ ← asked desk hands (Close session)
+    ! ()
+
+rewired : Desk × Hands → Task Hands needs Following
+  desk, hands ⇒
+    ← stop hands.looking.runner
+    ← stop hands.talking.runner
+    looking ← wired hands.link desk.inbox
+    talking ← wired hands.link desk.inbox
+    ! hands {looking, talking}
+
+heeded : Desk × Hands × ℤ → Task (Hands × List Landing) needs Following
+  desk, hands, limit ⇒
+    all               ← letters_within desk.inbox (larger 1 limit)
+    (after, landings) = fold all (hands, []) heed
+    hands             ← any_link all ▷ (True ↦ rewired desk after; False ↦ answer after)
+    ! (hands, reverse landings)
+
+any_link : List Letter → Bool
+  all ↦ fold all False (is_found, letter ↦ letter ▷ (Relinked _ ↦ True; _ ↦ is_found))
+
+heed : (Hands × List Landing) × Letter → Hands × List Landing
+  (hands, found), Sent order      ↦ (hands {orders = queued hands.orders order}, found)
+  (hands, found), Wished wish     ↦ (hands {wish}, found)
+  (hands, found), Relinked link   ↦ (hands {link}, found)
+  (hands, found), Landed landing  ↦ (hands, landing ∷ found)
+  (hands, found), Drew health     ↦ (
+      hands {
+          health = health {is_broken = health.is_broken ∨ hands.health.is_broken},
+          drawing = hands.drawing - 1},
+      found)
+  (hands, found), Quit            ↦ (hands {is_open = False}, found)
+
+rested : Desk × Hands × ℤ → Task Hands needs Following
+  desk, hands, pause ⇒
+    at ← () @ now
+    ⇒ rested_until desk hands (at + pause)
+
+rested_until : Desk × Hands × ℤ → Task Hands needs Following
+  trust finishes
+  desk, hands, until  ⇒
+    at ← () @ now
+    ⇒ at ≥ until ∨ ¬ hands.is_open ▷ (True ↦ answer hands; False ↦ rested_on desk hands until at)
+
+rested_on : Desk × Hands × ℤ × ℤ → Task Hands needs Following
+  trust finishes
+  desk, hands, until, at  ⇒
+    (hands, _) ← heeded desk hands (until - at)
+    ⇒ rested_until desk hands until
+
+asked : Desk × Hands × Request → Task (Hands × Came) needs Following
+  desk, hands, request ⇒ ⇒ sealed (Envelope (request_json request) []) ▷ (
+      content  ↦ called desk hands content;
+      ✗ misfit ↦ answer (hands, Garbled (misfit_words misfit)))
+
+called : Desk × Hands × Array Byte → Task (Hands × Came) needs Following
+  desk, hands, content ⇒
+    at ← () @ now
+    ← post hands.looking.calls (Call hands.tickets content)
+    ⇒ awaited desk (hands {tickets = hands.tickets + 1}) hands.tickets (at + answer_limit)
+
+awaited : Desk × Hands × ℤ × ℤ → Task (Hands × Came) needs Following
+  trust finishes
+  desk, hands, ticket, until  ⇒
+    at                ← () @ now
+    (hands, landings) ← heeded desk hands (until - at)
+    ⇒ find_first landings (one ↦ one.ticket = ticket) ▷ (
+        Some landing ↦ answer (hands, landing.came);
+        None         ↦ at ≥ until ▷ (
+            True  ↦ muted desk hands;
+            False ↦ awaited desk hands ticket until))
+
+muted : Desk × Hands → Task (Hands × Came) needs Following
+  desk, hands ⇒
+    hands ← rewired desk hands
+    ! (hands, Mute)
+
+attended : Desk × Hands × Visit → Task (Hands × Visit × Ending) needs Following
+  trust finishes
+  desk, hands, visit  ⇒ ⇒ hands.is_open ▷ (
+      False ↦ answer (hands, visit, Left);
+      True  ↦ attended_open desk hands visit)
+
+attended_open : Desk × Hands × Visit → Task (Hands × Visit × Ending) needs Following
+  trust finishes
+  desk, hands, visit  ⇒
+    at    ← () @ now
+    round ← next_act visit (hands.orders ≠ []) (hands.drawing ≥ most_drawing) at ▷ (
+        Look      ↦ looked desk hands visit at;
+        Talk      ↦ dispatched desk hands visit Paused False at;
+        Rest wait ↦ listened desk hands visit wait)
+    ⇒ round.ending ▷ (
+        Some ending ↦ answer (round.hands, round.visit, ending);
+        None        ↦ attended desk round.hands round.visit)
+
+looked : Desk × Hands × Visit × ℤ → Task Round needs Following
+  desk, hands, visit, at ⇒
+    visit = hands.health.is_broken ▷ (True ↦ visit {picture = None}; False ↦ visit)
+    watch = watch_of visit hands.wish (hands.health.has_video ▷ (True ↦ ["H264"]; False ↦ []))
+    ⇒ dispatched desk (hands {health = hands.health {is_broken = False}}) visit watch True at
+
+dispatched : Desk × Hands × Visit × Watch × Bool × ℤ → Task Round needs Following
+  desk, hands, visit, watch, is_watch, at ⇒
+    (now_sent, later) = taken hands.orders
+    parcel            = packed now_sent
+    ← noticed desk parcel.refused
+    hands             = hands {orders = later}
+    ⇒ sealed_exchange visit parcel watch ▷ (
+        content  ↦ flown desk hands visit content is_watch at;
+        ✗ misfit ↦ answer (Round hands visit (Some (Over (Confused (misfit_words misfit))))))
+
+sealed_exchange : Visit × Parcel × Watch → Array Byte ✗ Misfit
+  visit, parcel, watch ↦ sealed
+      (Envelope (request_json (Exchange visit.session visit.sequence parcel.commands watch))
+          parcel.blobs)
+
+flown : Desk × Hands × Visit × Array Byte × Bool × ℤ → Task Round needs Following
+  _, hands, visit, content, is_watch, at ⇒
+    wire = is_watch ▷ (True ↦ hands.looking; False ↦ hands.talking)
+    ← post wire.calls (Call hands.tickets content)
+    ! Round (hands {tickets = hands.tickets + 1}) (departed visit hands.tickets is_watch content at)
+        None
+
+noticed : Desk × List Notice → Task 𝟙
+  _, []          ⇒ ! ()
+  desk, notices  ⇒ ⇒ desk.tell (Noticed notices)
+
+listened : Desk × Hands × Visit × ℤ → Task Round needs Following
+  desk, hands, visit, wait ⇒
+    (hands, landings) ← heeded desk hands wait
+    at                ← () @ now
+    round             ← each_landed desk (Round hands (hurried visit hands.wish at) None) landings
+    ⇒ (round.ending, late round.visit at) ▷ (
+        (None, Some flight) ↦ retried desk round flight;
+        _                   ↦ answer round)
+
+each_landed : Desk × Round × List Landing → Task Round needs Following
+  _, round, []                 ⇒ ! round
+  desk, round, landing ∷ rest  ⇒ ⇒ (
+          round.ending,
+          find_first round.visit.flights (flight ↦ flight.ticket = landing.ticket))
+      ▷ (
+          (None, Some flight) ↦ then_landed desk round flight landing.came rest;
+          (None, None)        ↦ each_landed desk round rest;
+          _                   ↦ answer round)
+
+then_landed : Desk × Round × Flight × Came × List Landing → Task Round needs Following
+  desk, round, flight, came, rest ⇒
+    round ← landed desk round flight came
+    ⇒ each_landed desk round rest
+
+landed : Desk × Round × Flight × Came → Task Round needs Following
+  desk, round, flight, came ⇒
+    at    ← () @ now
+    visit = arrived round.visit flight at
+    ⇒ came ▷ (
+        Came (Reported report) blobs ↦
+            reported desk (round {visit}) flight report (Envelope Null blobs);
+        Came (Awaited seconds) _     ↦ awaiting desk (round {visit}) seconds;
+        _                            ↦ is_passing came ▷ (
+            True  ↦ retried desk round flight;
+            False ↦ answer (round {ending = Some (Over (finish_of "an exchange" came))})))
+
+awaiting : Desk × Round × ℤ → Task Round
+  desk, round, seconds ⇒
+    ← desk.tell (AwaitingYes seconds)
+    ! round
+
+retried : Desk × Round × Flight → Task Round needs Following
+  desk, round, lost ⇒
+    flight  = newest lost round.visit.flights
+    visit   = round.visit {flights = [], picture = None, is_resuming = True}
+    ← desk.tell Interrupted
+    hands   ← rewired desk (round.hands {told = None})
+    started ← () @ now
+    ⇒ tried_again desk (Round hands visit None) flight started first_pause
+
+tried_again : Desk × Round × Flight × ℤ × ℤ → Task Round needs Following
+  trust finishes
+  desk, round, flight, started, pause  ⇒
+    hands         ← rested desk round.hands pause
+    at            ← () @ now
+    (hands, came) ← called desk hands flight.content
+    round         = round {hands}
+    ⇒ (hands.is_open, came) ▷ (
+        (False, _) ↦ answer (round {ending = Some Left});
+        (_, Came (Denied Expired) _) ↦ answer (round {ending = Some Gone});
+        _          ↦ is_passing came ▷ (
+            False ↦ landed desk round (flight {sent = at, is_watch = True}) came;
+            True  ↦ at - started ≥ resume_limit ▷ (
+                True  ↦ answer (round {ending = Some (Over Silent)});
+                False ↦ tried_again desk round flight started (smaller longest_pause (pause * 2)))))
+
+reported : Desk × Round × Flight × Report × Envelope → Task Round needs Following
+  desk, round, flight, report, envelope ⇒
+    (visit, is_latest) = learned round.visit flight report.displays
+    hands              ← is_latest ▷ (
+        True  ↦ status_told desk round.hands
+            (Status report.stage report.roster report.cursor visit.displays);
+        False ↦ answer round.hands)
+    ← shaped desk report.shape envelope
+    ← noticed desk report.notices
+    ← clipped desk report.clipboard envelope
+    size               = report.picture ▷ (
+        Some picture ↦ picture_bytes picture (blob ↦ size_in envelope blob);
+        None         ↦ 0)
+    visit              = watched visit flight hands.wish size (report.picture ▷ (
+        Some picture ↦ Some picture.id;
+        None         ↦ None))
+    hands              = visit.is_resuming ▷ (
+        True  ↦ hands {orders = queued hands.orders (Do ReleaseAll)};
+        False ↦ hands)
+    hands              ← report.picture ▷ (
+        Some picture ↦ painted desk hands picture envelope.blobs;
+        None         ↦ answer hands)
+    ! Round hands (visit {is_resuming = False}) None
+
+size_in : Envelope × ℤ → ℤ
+  envelope, blob ↦ blob_in envelope blob ▷ (Some content ↦ #content; None ↦ 0)
+
+status_told : Desk × Hands × Status → Task Hands
+  desk, hands, status ⇒ ⇒ is_told hands.told status ▷ (
+      True  ↦ answer hands;
+      False ↦ status_news desk hands status)
+
+is_told : Maybe Status × Status → Bool
+  None, _         ↦ False
+  Some a, status  ↦ a.stage = status.stage
+      ∧ a.roster = status.roster
+      ∧ a.cursor = status.cursor
+      ∧ a.displays = status.displays
+
+status_news : Desk × Hands × Status → Task Hands
+  desk, hands, status ⇒
+    ← desk.tell (Told status)
+    ! hands {told = Some status}
+
+painted : Desk × Hands × Picture × List (Array Byte) → Task Hands
+  desk, hands, picture, blobs ⇒
+    ← post desk.easel (Paint picture blobs)
+    ! hands {drawing = hands.drawing + 1}
+
+shaped : Desk × Maybe Shape × Envelope → Task 𝟙
+  _, None, _                  ⇒ ! ()
+  desk, Some shape, envelope  ⇒ ⇒ blob_in envelope shape.png ▷ (
+      Some png ↦ pictures.opened png ▷ (
+          found ↦ desk.tell
+              (Pointed shape.id shape.hotspot
+                  (photo ("desktop pointer " ⧺ decimal shape.id) found));
+          ✗ _   ↦ answer ());
+      None     ↦ answer ())
+
+clipped : Desk × Maybe ClipContent × Envelope → Task 𝟙
+  _, None, _                    ⇒ ! ()
+  desk, Some content, envelope  ⇒ ⇒ item_from content envelope ▷ (
+      item      ↦ desk.tell (Clipped item);
+      ✗ failure ↦ desk.tell (Noticed [OfClipboard failure]))

@@ -1,0 +1,97 @@
+gives Order ⊎, Wish ⊎, Parcel ⊎, queued, taken, packed
+
+use desktop/clip (ClipCommand, ClipContent, Item, most_image, most_text)
+use desktop/control (ControlCommand)
+use desktop/event (At, Event)
+use desktop/failure (ClipboardFailure, Notice)
+use desktop/request (Command)
+use std/data/list (any)
+
+Order = Do Event ⊎ Command ControlCommand ⊎ AskClip ⊎ PutClip Item
+
+Wish = Wish {display : Maybe ℤ, quality : Text, mbps : Maybe ℤ, is_watching : Bool}
+
+Parcel = Parcel {commands : List Command, blobs : List (Array Byte), refused : List Notice}
+
+most_waiting = 512
+
+is_input : Order → Bool
+  Do _  ↦ True
+  _     ↦ False
+
+is_put : Order → Bool
+  PutClip _  ↦ True
+  _          ↦ False
+
+without_input : List Order → List Order
+  orders ↦ keep orders (one ↦ ¬ is_input one)
+
+queued : List Order × Order → List Order
+  orders, Do ReleaseAll  ↦ without_input orders ⧺ [Do ReleaseAll]
+  orders, order          ↦ (reverse orders, order) ▷ (
+      (Do (Move _) ∷ before, Do (Move at)) ↦ reverse (Do (Move at) ∷ before);
+      _ ↦ is_input order ∧ #orders ≥ most_waiting ▷ (
+          True  ↦ without_input orders ⧺ [Do ReleaseAll];
+          False ↦ orders ⧺ [order]))
+
+taken : List Order → List Order × List Order
+  orders ↦ split_at orders [] False
+
+split_at : List Order × List Order × Bool → List Order × List Order
+  [], seen, _                  ↦ (reverse seen, [])
+  order ∷ rest, seen, has_put  ↦ has_put ∧ is_put order ▷ (
+      True  ↦ (reverse seen, order ∷ rest);
+      False ↦ split_at rest (order ∷ seen) (has_put ∨ is_put order))
+
+packed : List Order → Parcel
+  orders ↦ fold orders (Parcel [] [] []) put_in ▷ (parcel ↦
+      parcel {commands = reverse (map parcel.commands in_order)})
+
+in_order : Command → Command
+  Input events  ↦ Input (reverse events)
+  command       ↦ command
+
+too_large = OfClipboard ClipTooLarge
+
+put_in : Parcel × Order → Parcel
+  parcel, Do event               ↦ parcel.commands ▷ (
+      Input events ∷ rest ↦ parcel {commands = Input (event ∷ events) ∷ rest};
+      commands            ↦ parcel {commands = Input [event] ∷ commands})
+  parcel, Command command        ↦ added parcel (Control command)
+  parcel, AskClip                ↦ added parcel (Clipboard ReadClip)
+  parcel, PutClip (Words words)  ↦ #(bytes words) > most_text ▷ (
+      True  ↦ parcel {refused = parcel.refused ⧺ [too_large]};
+      False ↦ added parcel (Clipboard (WriteClip (ClipText words))))
+  parcel, PutClip (Picture png)  ↦ #png > most_image ▷ (
+      True  ↦ parcel {refused = parcel.refused ⧺ [too_large]};
+      False ↦ (added parcel (Clipboard (WriteClip (ClipPng (#parcel.blobs))))) {
+          blobs = parcel.blobs ⧺ [png]})
+
+added : Parcel × Command → Parcel
+  parcel, command ↦ parcel {commands = command ∷ parcel.commands}
+
+at : ℤ → Event
+  x ↦ Move (At 1 x 0)
+
+queue : List Order → List Order
+  orders ↦ fold orders [] queued
+
+test queue from "crates/editor-core/src/core/desktop/outbox.rs"
+  [Do (at 1), Do (at 2), AskClip, Do (at 3)]  ↦ [Do (at 2), AskClip, Do (at 3)]
+  [Do (at 1), AskClip, Do ReleaseAll]         ↦ [AskClip, Do ReleaseAll]
+
+first_taken : List Order → ℤ × ℤ
+  orders ↦ taken orders ▷ ((now, later) ↦ (#now, #later))
+
+test first_taken from "crates/editor-core/src/core/desktop/outbox.rs, take"
+  [PutClip (Words "a"), AskClip, PutClip (Words "b"), AskClip]  ↦ (2, 2)
+  [AskClip, PutClip (Words "b"), AskClip]                       ↦ (3, 0)
+
+commands_of : List Order → List Command
+  orders ↦ (packed orders).commands
+
+test commands_of from "crates/editor-core/src/core/desktop/session.rs, pack"
+  [Do (at 1), Do ReleaseAll, Command Take, Do (at 2)]  ↦
+      [Input [at 1, ReleaseAll], Control Take, Input [at 2]]
+  [PutClip (Picture [1]), PutClip (Picture [2])]       ↦
+      [Clipboard (WriteClip (ClipPng 0)), Clipboard (WriteClip (ClipPng 1))]

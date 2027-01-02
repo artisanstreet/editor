@@ -1,5 +1,5 @@
 gives Link ⊎, Road ⊎, Linking, Flow, linked, linked_far, lone, asked, polled, answered, fetched,
-    sent, delivered, listening, next_envelopes, broken
+    sent, delivered, exchanged, listening, next_envelopes, broken, unreadable
 
 use std/encoding/base64 (from_base64, to_base64_url)
 use std/format/json (Json)
@@ -85,6 +85,23 @@ sent : Link × Text × Text × Json → Task Json ✗ Text needs Linking
 delivered : Link × Text × Array Byte → Task Json ✗ Text needs Linking
   link, path, content ⇒
       ⇒ carried link "PUT" path "application/octet-stream" content ▷ (✗ Breakdown _ why ✗ why)
+
+exchanged : Link × Text × Array Byte → Task (ℤ × Array Byte) ✗ Breakdown needs Linking
+  link, path, content ⇒ ⇒ link.road ▷ (
+      Near policy ↦ near_exchanged policy link path content;
+      Far distant ↦ far_exchanged distant path content)
+
+near_exchanged : Policy × Link × Text × Array Byte → Task (ℤ × Array Byte) ✗ Breakdown needs Linking
+  policy, link, path, content ⇒
+    Answer status _ found ← http.ask_with policy "POST" (url_of link path)
+            [("content-type", "application/octet-stream")] content
+        ▷ (✗ wrong ✗ broken wrong)
+    ! (status, found)
+
+far_exchanged : Distant × Text × Array Byte → Task (ℤ × Array Byte) ✗ Breakdown
+  distant, path, content ⇒
+    reply ← relayed distant "POST" path (enveloped "application/octet-stream" content)
+    ! (status_in reply, (body_in reply).content)
 
 carried : Link × Text × Text × Text × Array Byte → Task Json ✗ Breakdown needs Linking
   link, method, path, kind, body ⇒ ⇒ link.road ▷ (
