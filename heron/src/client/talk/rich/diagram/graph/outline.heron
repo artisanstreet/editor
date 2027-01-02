@@ -1,0 +1,88 @@
+gives Side ⊎, Port ⊎, corners, anchor, outward, rect_corners
+
+use client/talk/rich/diagram/graph/model (Form)
+use client/talk/rich/diagram/scene (ranging)
+use geometry (Point, Rect)
+use std/data/list (flat_map, rest_of, zip)
+use std/number/elementary (cos, pi, sin)
+use std/number/float (magnitude, maximum, minimum)
+use std/data/list (range)
+
+Side = LeftSide ⊎ RightSide ⊎ TopSide ⊎ LowSide
+Port = Port {at : Point, side : Side}
+
+rect_corners : Rect → List Point
+  Rect x y wide tall ↦ [(x, y), (x + wide, y), (x + wide, y + tall), (x, y + tall)]
+
+corners : Form × Rect → List Point
+  form, place ↦ form ▷ (
+      Rhombus   ↦ [(x + wide / 2.0, y), (right, middle), (x + wide / 2.0, low), (x, middle)];
+      Hexagon   ↦ [
+          (x + wide * 0.25, y),
+          (x + wide * 0.75, y),
+          (right, middle),
+          (x + wide * 0.75, low),
+          (x + wide * 0.25, low),
+          (x, middle)];
+      Leaning   ↦ [(x + lean, y), (right, y), (right - lean, low), (x, low)];
+      Reclining ↦ [(x, y), (right - lean, y), (right, low), (x + lean, low)];
+      Narrowing ↦ [(x + lean, y), (right - lean, y), (right, low), (x, low)];
+      Widening  ↦ [(x, y), (right, y), (right - lean, low), (x + lean, low)];
+      Flag      ↦
+          [(x, y), (right - wide * 0.22, y), (right, middle), (right - wide * 0.22, low), (x, low)];
+      Round     ↦ ring;
+      Doubled   ↦ ring;
+      Begin     ↦ ring;
+      Finish    ↦ ring;
+      _         ↦ rect_corners place)
+      where x      = place.x,
+            y      = place.y,
+            wide   = place.width,
+            tall   = place.height,
+            right  = x + wide,
+            low    = y + tall,
+            middle = y + tall / 2.0,
+            lean   = wide * 0.18,
+            ring   = map (range 0 71) (n ↦
+                2.0 * pi * float n / 72.0 ▷ (turn ↦
+                (x + wide / 2.0 * (1.0 + cos turn), middle + tall / 2.0 * sin turn)))
+
+anchor : Form × Rect × Side × F64 → Point
+  form, place, side, offset ↦ is_upright side ▷ (
+      True  ↦ (x + ranging offset (1.0 - place.width / 2.0) (place.width / 2.0 - 1.0)) ▷ (at ↦ (
+          at,
+          met (map outline ((a, b) ↦ (b, a))) at (side = TopSide) (side = TopSide ▷ (
+              True  ↦ place.y;
+              False ↦ place.y + place.height))));
+      False ↦ (y + ranging offset (1.0 - place.height / 2.0) (place.height / 2.0 - 1.0)) ▷ (at ↦ (
+          met outline at (side = LeftSide) (side = LeftSide ▷ (
+              True  ↦ place.x;
+              False ↦ place.x + place.width)),
+          at)))
+      where x       = place.x + place.width / 2.0,
+            y       = place.y + place.height / 2.0,
+            outline = corners form place
+
+is_upright : Side → Bool
+  TopSide  ↦ True
+  LowSide  ↦ True
+  _        ↦ False
+
+met : List Point × F64 × Bool × F64 → F64
+  outline, at, is_first, usual ↦ fold (zip outline (rest_of outline ⧺ outline)) None
+          (found, ((ax, ay), (bx, by)) ↦
+              minimum ay by ≤ at ∧ at ≤ maximum ay by ∧ magnitude (by - ay) > 1.0e-6 ▷ (
+                  True  ↦ ax + (bx - ax) * (at - ay) / (by - ay) ▷ (x ↦ found ▷ (
+                      None       ↦ Some x;
+                      Some other ↦ Some (is_first ▷ (
+                          True  ↦ minimum other x;
+                          False ↦ maximum other x))));
+                  False ↦ found))
+      ▷ (Some x ↦ x; None ↦ usual)
+
+outward : Port × F64 → Point
+  Port (x, y) side, by ↦ side ▷ (
+      LeftSide  ↦ (x - by, y);
+      RightSide ↦ (x + by, y);
+      TopSide   ↦ (x, y - by);
+      LowSide   ↦ (x, y + by))

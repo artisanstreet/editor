@@ -1,0 +1,91 @@
+gives Tile ⊎, Trend ⊎, Mood ⊎, tiles_in, mood_of, trend_of, value_told, delta_told
+
+use client/talk/rich/amounts (told)
+use client/talk/rich/fields (
+    Wrong, known_in, list_in, needed, number_in, or_else, perhaps, spoken, text_in)
+use std/format/json (Json)
+use std/number/float (magnitude, maximum, minimum)
+use std/text/text (characters, trim)
+
+Amount = Counted F64 ⊎ Worded Text
+Trend  = Up ⊎ Down ⊎ Flat
+Mood   = Pleased ⊎ Alarmed ⊎ Indifferent
+Tile   = Tile {
+    label : Text,
+    value : Amount,
+    delta : Maybe Amount,
+    trend : Maybe Trend,
+    good : Maybe Trend,
+    spark : List F64,
+    hint : Maybe Text}
+
+tiles_in : Json → List Tile ✗ Wrong
+  spec ↦ needed spec "tiles" (list_in tile_in)
+
+tile_in : Json → Tile ✗ Wrong
+  spec ↦ Tile {
+      label = needed spec "label" text_in,
+      value = needed spec "value" amount_in,
+      delta = perhaps spec "delta" amount_in,
+      trend = perhaps spec "trend" trend_in,
+      good = perhaps spec "good" trend_in,
+      spark = levelled (or_else spec "sparkline" (list_in number_in) []),
+      hint = spoken spec "hint"}
+
+trend_in : Json → Trend ✗ Wrong
+  value ↦ known_in value [("up", Up), ("down", Down), ("flat", Flat)]
+
+amount_in : Json → Amount ✗ Wrong
+  Str text  ↦ Worded (trim text)
+  other     ↦ Counted (number_in other)
+
+levelled : List F64 → List F64
+  sizes ↦ map sizes (size ↦ high > low ▷ (True ↦ (size / most - low) / (high - low); False ↦ 0.0))
+      where most        =
+                maximum (fold sizes 0.0 (so_far, size ↦ maximum so_far (magnitude size))) 1.0e-300,
+            (low, high) = fold sizes (2.0, -2.0) ((low, high), size ↦
+                (minimum low (size / most), maximum high (size / most)))
+
+value_told : Tile → Text
+  tile ↦ tile.value ▷ (Counted size ↦ told size; Worded text ↦ text)
+
+delta_told : Tile → Maybe Text
+  tile ↦ tile.delta ▷ (Some change ↦ Some (signed change); None ↦ None)
+
+signed : Amount → Text
+  Worded text   ↦ text
+  Counted size  ↦ "+" ⧺ told size               when size > 0.0
+  Counted size  ↦ "−" ⧺ told (magnitude size)   when size < 0.0
+  Counted size  ↦ told size
+
+trend_of : Tile → Maybe Trend
+  tile ↦ (tile.trend, tile.delta) ▷ (
+      (Some trend, _)     ↦ Some trend;
+      (None, Some change) ↦ heading change;
+      _                   ↦ None)
+
+heading : Amount → Maybe Trend
+  Counted size  ↦ Some Up     when size > 0.0
+  Counted size  ↦ Some Down   when size < 0.0
+  Counted _     ↦ Some Flat
+  Worded text   ↦ characters text ▷ (
+      first ∷ _ ↦ first ∈ "+↑▲" ▷ (
+          True  ↦ Some Up;
+          False ↦ first ∈ "-−↓▼" ▷ (True ↦ Some Down; False ↦ None));
+      []        ↦ None)
+
+mood_of : Tile → Mood
+  tile ↦ trend_of tile ▷ (
+      None       ↦ Indifferent;
+      Some Flat  ↦ Indifferent;
+      Some trend ↦ (trend = Down) = (tile.good = Some Down) ▷ (True ↦ Pleased; False ↦ Alarmed))
+
+test mood from "editor-ui src/ui/rich/data/stats.rs, Tile::tone, by hand"
+  ("-18%", None)       ↦ Alarmed
+  ("-18%", Some Down)  ↦ Pleased
+  ("+2", Some Flat)    ↦ Pleased
+  ("↓ 4", Some Up)     ↦ Alarmed
+  ("same", None)       ↦ Indifferent
+
+mood : Text × Maybe Trend → Mood
+  change, good ↦ mood_of (Tile "" (Worded "") (Some (Worded change)) None good [] None)

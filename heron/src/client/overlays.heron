@@ -1,7 +1,7 @@
 gives overlays
 
 use api/thread (Project, Thread, is_unread)
-use client/album (Album, Shot, shot_at)
+use client/album (Album, Exhibit, Shot, shot_at)
 use client/buttons (Weight, bare, button)
 use client/forge/book (Book, is_settled, is_running)
 use client/forge/courier (Amendment)
@@ -25,6 +25,9 @@ use client/palette/view (palette_dialog)
 use client/portrait (portrait)
 use client/state (State, Menu, Naming, Message)
 use client/theme (Tones, Mode, raised, rest_shade, field_shade, sheet_shade, black, veiled, picking)
+use client/talk/rich/compare/view (pair_shape, slider)
+use client/talk/rich/handling (width_in)
+use client/talk/rich/notes (sized)
 use client/talk/paints (label_of, notations, tint_in, written_as)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -45,7 +48,7 @@ use vector/drawing (Drawing)
 overlays : Tones × State → List (Element Message)
   t, state ↦ (state.settings ▷ (True ↦ [floating (settings.view t state)]; False ↦ []))
       ⧺ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
-      ⧺ (state.enlarged ▷ (Some key ↦ [viewer t state.album key]; None ↦ []))
+      ⧺ (state.enlarged ▷ (Some exhibit ↦ [viewer t state exhibit]; None ↦ []))
       ⧺ (state.palette ▷ (Some palette ↦ [palette_dialog t state palette]; None ↦ []))
       ⧺ (state.switching ▷ (Some due ↦ [warning t due]; None ↦ []))
       ⧺ (state.lost ▷ (Some (path, why) ↦ [missing t path why]; None ↦ []))
@@ -263,15 +266,34 @@ missing : Tones × Text × Text → Element Message
                       Run after inherited];
                   None                 ↦ [Run why inherited]))}])
 
-viewer : Tones × Album × Text → Element Message
-  t, album, key ↦ (pressing
+viewer : Tones × State × Exhibit → Element Message
+  t, state, exhibit ↦ (pressing
       (floating
           (box (frame {pinned = Some cover}) [
-              behind (width, height ↦ enlarged album key width height),
+              on_show t state exhibit,
               box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 12.0) Auto)}) [bare t
                   icons.x Dismissed]]))
       Dismissed)
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+on_show : Tones × State × Exhibit → Element Message
+  t, state, exhibit ↦ exhibit ▷ (
+      Alone key               ↦ behind (width, height ↦ enlarged state.album key width height);
+      Beside key before after ↦ beside t state key before after)
+
+beside : Tones × State × Text × Text × Text → Element Message
+  t, state, key, before, after ↦ (box
+      (frame {pinned = Some cover, align = Centred, pack = AtMiddle})
+      [slider t state.handling key (before, old) (after, new) wide (wide / shape) False])
+      {
+          measured = (width, height ↦
+              fitted (maximum 1.0 (minimum (width - 32.0) ((height - 112.0) * shape))) height)}
+      where old    = shot_at state.album before,
+            new    = shot_at state.album after,
+            shape  = pair_shape old new,
+            place  = key ⧺ " enlarged",
+            wide   = width_in state.handling place 800.0,
+            fitted = sized state.handling place
 
 enlarged : Album × Text × F64 × F64 → List Mark
   album, key, width, height ↦ shot_at album key ▷ (

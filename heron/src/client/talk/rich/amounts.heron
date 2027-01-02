@@ -1,0 +1,111 @@
+gives told, reading, with_unit, percent, whole_told, exact
+
+use client/counting (grouped)
+use std/number/float (is_finite, magnitude, show_float, whole_and_power)
+use std/number/integer (absolute)
+use std/text/text (pad_start, trim, without_end)
+
+told : F64 → Text
+  size  ↦ "–"   when ¬ is_finite size
+  size  ↦ in_step (size / step_size step) step   where step = first_step (magnitude size)
+
+first_step : F64 → ℤ
+  size  ↦ 3   when size ≥ 1.0e9
+  size  ↦ 2   when size ≥ 1.0e6
+  size  ↦ 1   when size ≥ 1.0e4
+  _     ↦ 0
+
+step_size : ℤ → F64
+  3  ↦ 1.0e9
+  2  ↦ 1.0e6
+  1  ↦ 1.0e3
+  _  ↦ 1.0
+
+in_step : F64 × ℤ → Text
+  shrinks _, step ↦ 3 - step
+  size, step  ↦ in_step (size / 1000.0) (step + 1)
+      when step < 3 ∧ absolute (rounded size places) ≥ most * 10^places
+      where places = places_of size,
+            most   = step = 0 ▷ (True ↦ 10000; False ↦ 1000)
+  size, step  ↦ trimmed (rounded size places) places ⧺ suffix step   where places = places_of size
+
+suffix : ℤ → Text
+  3  ↦ "B"
+  2  ↦ "M"
+  1  ↦ "k"
+  _  ↦ ""
+
+places_of : F64 → ℕ
+  size  ↦ 0   when magnitude size ≥ 100.0
+  size  ↦ 1   when magnitude size ≥ 10.0
+  _     ↦ 2
+
+rounded : F64 × ℕ → ℤ
+  size, places ↦ whole_and_power size ▷ (
+      Some (whole, power) ↦ power ≥ 0 ▷ (
+          True  ↦ whole * 10^places * 2^(natural power);
+          False ↦ whole < 0 ▷ (
+              True  ↦ -(nearest (-whole * 10^places) (2^(natural (-power))));
+              False ↦ nearest (whole * 10^places) (2^(natural (-power)))));
+      None                ↦ 0)
+
+natural : ℤ → ℕ
+  n  ↦ n   when n ≥ 0
+  _  ↦ 0
+
+nearest : ℤ × ℤ → ℤ
+  amount, unit ↦ twice > unit ∨ twice = unit ∧ low mod 2 = 1 ▷ (True ↦ low + 1; False ↦ low)
+      where low   = amount / unit,
+            twice = amount mod unit * 2
+
+trimmed : ℤ × ℕ → Text
+  n, places ↦ (n < 0 ▷ (True ↦ "-"; False ↦ "")) ⧺ grouped (size / 10^places)
+      ⧺ (fraction (size mod 10^places) places ▷ ("" ↦ ""; digits ↦ "." ⧺ digits))
+      where size = absolute n
+
+fraction : ℤ × ℕ → Text
+  0, _       ↦ ""
+  n, places  ↦ without_zeros (pad_start (decimal n) places '0')
+
+without_zeros : Text → Text
+  trust finishes
+  digits  ↦ without_end digits "0" ▷ (Some rest ↦ without_zeros rest; None ↦ digits)
+
+with_unit : Text × Maybe Text → Text
+  value, unit ↦ (unit ▷ (Some name ↦ trim name; None ↦ "")) ▷ (
+      ""   ↦ value;
+      "%"  ↦ value ⧺ "%";
+      "x"  ↦ value ⧺ "x";
+      "×"  ↦ value ⧺ "×";
+      name ↦ value ⧺ " " ⧺ name)
+
+reading : F64 × Maybe Text → Text
+  size, unit ↦ with_unit (told size) unit
+
+percent : F64 → Text
+  share  ↦ "–"   when ¬ is_finite share
+  share  ↦ (size > 0.0 ∧ size < 1.0 ▷ (
+          True  ↦ rounded size 1 ▷ (n ↦ decimal (n / 10) ⧺ "." ⧺ decimal (n mod 10));
+          False ↦ trimmed (rounded size 0) 0)) ⧺ "%"
+      where size = share * 100.0
+
+whole_told : F64 → Text
+  size  ↦ "–"   when ¬ is_finite size
+  size  ↦ trimmed (rounded size 0) 0
+
+exact : F64 → Text
+  size ↦ without_end (show_float size) ".0" ▷ (Some whole ↦ whole; None ↦ show_float size)
+
+test told from "editor-ui tests/ui/rich/kit.rs"
+  12345.0      ↦ "12.3k"
+  1500000.0    ↦ "1.5M"
+  9999.0       ↦ "9,999"
+  2.0          ↦ "2"
+  0.126        ↦ "0.13"
+  999950.0     ↦ "1M"
+  -999950.0    ↦ "-1M"
+  999499.0     ↦ "999k"
+  9999.6       ↦ "10k"
+  999999999.0  ↦ "1B"
+  -0.001       ↦ "0"
+  -0.25        ↦ "-0.25"

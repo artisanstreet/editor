@@ -1,14 +1,13 @@
 gives attached, pictured
 
-use client/album (Album, Shot, shot_at)
-use client/forge/pictures (picture_key)
+use client/album (Album, Exhibit, Shot, shot_at)
+use client/forge/pictures (picture_key, thumb_edge, wide_edge)
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
 use client/parts (none, behind, column, pressing, same)
 use client/shapes (rounded)
 use client/state (Message)
-use client/talk/shots (thumb_edge, wide_edge)
 use client/theme (Tones)
 use client/words as words
 use colour (Colour)
@@ -36,8 +35,7 @@ attached : Tones × Album × Text × List Text → Element Message
 
 tilt : ℤ × ℤ → F64
   _, count  ↦ 0.0   when count ≤ 1
-  n, count  ↦ (count = 2 ▷ (True ↦ 3.5; False ↦ 4.2))
-      * (1.0 - 2.0 * float n / float (count - 1))
+  n, count  ↦ (count = 2 ▷ (True ↦ 3.5; False ↦ 4.2)) * (1.0 - 2.0 * float n / float (count - 1))
 
 thumb : Tones × Album × Text × F64 × F64 → Element Message
   t, album, hash, size, degrees ↦ opening hash wide_edge
@@ -55,7 +53,7 @@ shown_in : Album × Text × Rect × Fit × F64 → List Mark
       _                  ↦ [])
 
 opening : Text × ℤ × Element Message → Element Message
-  hash, edge, element ↦ pressing element (Enlarged (Some (picture_key hash edge)))
+  hash, edge, element ↦ pressing element (Enlarged (Some (Alone (picture_key hash edge))))
 
 lone : Tones × Album × Text → Element Message
   t, album, hash ↦ framed t album key (sized (shape_of album key) 240.0 320.0) 20.0
@@ -81,14 +79,14 @@ framed : Tones × Album × Text × (F64 × F64) × F64 → Element Message
       Some (Got photo is_opaque) ↦ pressing
           (whole_picture wide tall (width, height ↦
               Shown photo (Rect 0.0 0.0 width height) Contained (is_opaque ▷ (
-                  True  ↦ radius;
-                  False ↦ 0.0))
+                      True  ↦ radius;
+                      False ↦ 0.0))
                   ∷ (is_opaque ▷ (
-                      True  ↦ [Traced (rounded width height radius 0.5)
-                          (Drawn (Pen 1.0 Butt Round)) (Solid t.line)];
+                      True  ↦ [Traced (rounded width height radius 0.5) (Drawn (Pen 1.0 Butt Round))
+                          (Solid t.line)];
                       False ↦ []))))
-          (Enlarged (Some key));
-      Some Missed ↦ box
+          (Enlarged (Some (Alone key)));
+      Some (Missed _)            ↦ box
           (column {
               width = Pixels wide,
               height = Pixels tall,
@@ -104,10 +102,9 @@ framed : Tones × Album × Text × (F64 × F64) × F64 → Element Message
               (phrase "Couldn’t load image" (words.within words.label t.muted)) {
                   frame = frame {margin = Sides none (Pixels 8.0) none (Pixels 8.0)}},
               button t Neutral "Try again" True (Redeveloped key)];
-      _ ↦ whole_picture wide tall (width, height ↦
+      _                          ↦ whole_picture wide tall (width, height ↦
           [Plate (Rect 0.0 0.0 width height) (same radius) (Solid t.surface)]))
 
 whole_picture : F64 × F64 × (F64 × F64 → List Mark) → Element Message
-  wide, tall, marks ↦
-      (box (frame {width = Pixels wide, height = Pixels tall, shrink = 0.0}) []) {
-          content = Canvas marks}
+  wide, tall, marks ↦ (box (frame {width = Pixels wide, height = Pixels tall, shrink = 0.0}) []) {
+      content = Canvas marks}

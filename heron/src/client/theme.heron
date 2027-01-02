@@ -1,4 +1,4 @@
-gives Mode ⊎, mode_in, Tones ⊎, tones, toward, raised, veiled, glass, rim, glint, rim_ends,
+gives Mode ⊎, mode_in, Tones ⊎, tones, toward, raised, slab, veiled, glass, rim, glint, rim_ends,
     glint_ends, accent, white, black, rest_shade, float_shade, sheet_shade, field_shade,
     stack_shade, pressed_shade, lifted_shade, picking, navy, blue, sky, haze
 
@@ -32,6 +32,7 @@ Tones = Tones {
     asking : Colour,
     parked : Colour,
     warning : Colour,
+    success : Colour,
     refusal : Colour,
     portrait : Colour}
 
@@ -76,13 +77,14 @@ tones : Mode → Tones
       faint = grey 0.6154,
       link = Oklch 0.676 0.075 250.22 1.0,
       selection = Oklch 0.379 0.146 265.522 1.0,
-      unread = Oklch 0.624 0.206 255.486 1.0,
-      danger = Oklch 0.704 0.191 22.216 1.0,
-      failing = Oklch 0.577 0.245 27.325 1.0,
+      unread = Oklch 0.624 0.2058 255.486 1.0,
+      danger = Oklch 0.704 0.1877 22.216 1.0,
+      failing = Oklch 0.577 0.2354 27.325 1.0,
       asking = Oklch 0.718 0.202 349.761 1.0,
-      parked = Oklch 0.769 0.188 70.08 1.0,
-      warning = Oklch 0.828 0.189 84.429 1.0,
-      refusal = Oklch 0.714 0.203 305.504 1.0,
+      parked = Oklch 0.769 0.1665 70.08 1.0,
+      warning = Oklch 0.828 0.1698 84.429 1.0,
+      success = Oklch 0.765 0.1648 163.223 1.0,
+      refusal = Oklch 0.714 0.1888 305.504 1.0,
       portrait = haze}
   Light  ↦ Tones {
       mode = Light,
@@ -100,12 +102,13 @@ tones : Mode → Tones
       faint = Oklch 0.53 0.027 264.364 1.0,
       link = Oklch 0.497 0.106 256.73 1.0,
       selection = Oklch 0.932 0.032 255.585 1.0,
-      unread = Oklch 0.603 0.218 257.424 1.0,
-      danger = Oklch 0.505 0.213 27.518 1.0,
-      failing = Oklch 0.577 0.245 27.325 1.0,
-      asking = Oklch 0.592 0.249 0.584 1.0,
-      parked = Oklch 0.769 0.188 70.08 1.0,
-      warning = Oklch 0.473 0.137 46.201 1.0,
+      unread = Oklch 0.603 0.2176 257.424 1.0,
+      danger = Oklch 0.505 0.2061 27.518 1.0,
+      failing = Oklch 0.577 0.2354 27.325 1.0,
+      asking = Oklch 0.592 0.2397 0.584 1.0,
+      parked = Oklch 0.769 0.1665 70.08 1.0,
+      warning = Oklch 0.473 0.1326 46.201 1.0,
+      success = Oklch 0.508 0.106 165.612 1.0,
       refusal = Oklch 0.558 0.288 302.321 1.0,
       portrait = haze}
 
@@ -126,6 +129,9 @@ nearer : F64 → F64
 veiled : Colour × F64 → Colour
   Oklch a b c d, by  ↦ Oklch a b c (d * by)
   Srgba a b c d, by  ↦ Srgba a b c (d * by)
+
+slab : Tones → Colour
+  t ↦ t.mode ▷ (Dark ↦ t.surface; Light ↦ t.card)
 
 raised : Tones × Colour × F64 → Paint
   t, base, strength ↦ falling (toward base t.text (strength * edge)) 0.0 base (0.38 * strength)

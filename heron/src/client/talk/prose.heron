@@ -2,18 +2,24 @@ gives prose
 
 use client/buttons (subtle)
 use client/icons as icons
-use client/parts (full, none, column, growing, at, behind, same)
-use client/reply (Cell, Passage, passages)
+use client/parts (full, none, column, filling, growing, at, behind, same)
+use client/reply (Cell, Edge, Passage, code_of, passages)
 use client/shapes (edged, rounded)
 use client/state (State, Menu, Message)
 use client/talk/code/colours (strokes_in)
+use client/talk/rich/diagram/scene (Scene)
+use client/talk/rich/diagram/view (diagram_view)
+use client/talk/rich/handling (Handling)
+use client/talk/rich/fence (Fence, fence_of)
+use client/talk/rich/media/embeds (embeds_view)
+use client/talk/rich/view (block_view, broken_view, pending_view)
 use client/talk/inline (Inline, inline, coloured, led_by)
 use client/theme (Tones, raised)
 use client/words as words
 use colour (Colour)
 use element (Element, Content, Tall, Mark, Paint, Look, Lettering, Run, look, box, phrase)
 use geometry (Rect)
-use layout (Length, Sides, Align, Frame, frame, even)
+use layout (Length, Sides, Align, Frame, frame, even, spaced)
 use markdown/events (Side)
 use markdown/leaves as leaves
 use markdown/leaves (Level)
@@ -21,18 +27,18 @@ use std/data/list (drop, find_first, flat_map, numbered, repeated)
 use std/text/text (holds)
 use text/paragraph (Flowing)
 
-prose : Tones × Maybe Text × Text × Text → Element Message
-  t, copied, key, text ↦ box (column {width = full})
-      (map (numbered (passages text)) (n, p ↦ passage t copied (key ⧺ " " ⧺ decimal n) p))
+prose : Tones × State × Text × Text → Element Message
+  t, state, key, text ↦ box (column {width = full})
+      (map (numbered (passages text)) (n, p ↦ passage t state key (key ⧺ " " ⧺ decimal n) p))
 
-passage : Tones × Maybe Text × Text × Passage → Element Message
-  t, copied, key, p ↦ box
+passage : Tones × State × Text × Text × Passage → Element Message
+  t, state, item, key, p ↦ box
       (frame {
           width = full,
           most_width = Pixels (p.kind = leaves.Code ▷ (True ↦ 720.0; False ↦ 672.0)),
           padding = Sides none (Pixels p.gap) none none})
       (flat_map p.lists (level ↦ [marker t level]) ⧺ repeated (bar t) p.quotes
-          ⧺ [body t copied key p])
+          ⧺ [embedding t state item key p (body t state item key p)])
 
 marker : Tones × Level → Element Message
   t, level ↦ box (frame {width = Pixels 26.0, shrink = 0.0}) (level.first ▷ (
@@ -51,13 +57,33 @@ bar : Tones → Element Message
       (frame {width = Pixels 1.0, margin = Sides none (Pixels 5.0) none (Pixels 5.0)}) [])
       {look = (_ ↦ look {fill = Some (Solid t.faint)})}]
 
-body : Tones × Maybe Text × Text × Passage → Element Message
-  t, copied, key, p ↦ p.kind ▷ (
-      leaves.Code         ↦ block t (copied = Some key) key p.language (plain_text p);
+embedding : Tones × State × Text × Text × Passage × Element Message → Element Message
+  t, state, item, key, p, words_on ↦ p.embeds ▷ (
+      []     ↦ words_on;
+      embeds ↦ box (spaced (filling {grow = 1.0}) 8.0)
+          ((p.cells ▷ ([] ↦ []; _ ↦ [words_on])) ⧺ embeds_view t state item key embeds))
+
+body : Tones × State × Text × Text × Passage → Element Message
+  t, state, item, key, p ↦ p.kind ▷ (
+      leaves.Code         ↦ fenced t state item key p.edge (code_of p);
       leaves.Row is_first ↦ cells t p is_first;
       leaves.Title        ↦ written t (titled p.size) ink p;
       _                   ↦ written t words.prose ink p)
       where ink = p.quotes > 0 ▷ (True ↦ t.muted; False ↦ t.text)
+
+fenced : Tones × State × Text × Text × Edge × Text → Element Message
+  t, state, item, key, edge, text ↦ fence_of language is_closed text ▷ (
+      Ordinary        ↦ source;
+      Sketched scene  ↦ diagram_card t state.handling key scene;
+      Pending kind    ↦ pending_view t kind;
+      Ready envelope  ↦ block_view t state item key envelope;
+      Broken kind why ↦ broken_view t state.handling key kind why source)
+      where (language, is_closed) = edge ▷ (
+                Unfenced      ↦ (None, True);
+                Unclosed name ↦ (name, False);
+                Closed name   ↦ (name, True)),
+            source                = block t (state.copied = Some key) key
+                (is_closed ▷ (True ↦ language; False ↦ None)) text
 
 titled : ℤ → Lettering
   size ↦ heading size ▷ ((points, line) ↦
@@ -79,8 +105,12 @@ talked : Frame × Inline → Element Message
       leads = (byte ↦ led_by said.targets (target ↦ Followed target) byte),
       turns = (byte, at ↦ led_by said.tints (value ↦ Turned (AboutTint value at)) byte)}
 
-plain_text : Passage → Text
-  p ↦ join (flat_map p.cells ((Cell parts) ↦ map parts (part ↦ part.text))) ""
+diagram_card : Tones × Handling × Text × Scene → Element Message
+  t, handling, key, scene ↦ box (growing {padding = even 8.0}) [
+      behind (width, height ↦
+          Plate (Rect 0.0 0.0 width height) (same 10.4) (raised t t.frame 1.0)
+              ∷ edged t (inset ↦ rounded width height 10.4 inset)),
+      diagram_view t handling key scene]
 
 block : Tones × Bool × Text × Maybe Text × Text → Element Message
   t, is_copied, key, language, text ↦ box (growing {padding = even 8.0}) [

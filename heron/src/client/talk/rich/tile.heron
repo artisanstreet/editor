@@ -1,0 +1,65 @@
+gives series, hue, falling, falling_bar, tile, dyed_tile
+
+use client/shapes (Gloss, glossy, ridge)
+use client/theme (Mode, Tones, blue, haze, navy, sky, toward)
+use colour (Colour, encoded, in_bytes)
+use element (Mark, Paint)
+use geometry (Rect)
+use plan (Stop)
+use std/number/float (show_float)
+
+polar_hue = 260.44
+
+hue : ℤ → F64
+  n ↦ n mod 8 ▷ (
+      0 ↦ polar_hue;
+      1 ↦ 348.0;
+      2 ↦ 301.0;
+      3 ↦ 57.0;
+      4 ↦ 179.0;
+      5 ↦ 20.0;
+      6 ↦ 211.0;
+      _ ↦ 99.0)
+
+series : Tones × ℤ → Colour
+  t, n ↦ Oklch (t.mode ▷ (Dark ↦ 0.729; Light ↦ 0.491)) 0.15 (hue n) 1.0
+
+in_srgb : Colour → Colour
+  colour ↦ encoded colour ▷ ((red, green, blue, alpha) ↦ Srgba red green blue alpha)
+
+falling : Colour × Colour → Paint
+  top, low ↦ Slope (0.5, 0.0) (0.5, 1.0) (Stop 0.0 (in_srgb top)) (Stop 1.0 (in_srgb low))
+
+falling_bar : Tones × ℤ → Paint
+  t, n ↦ falling (Oklch top 0.136 (hue n + 6.0) 1.0) (Oklch low 0.109 (hue n - 9.0) 1.0)
+      where (top, low) = t.mode ▷ (Dark ↦ (0.36, 0.734); Light ↦ (0.59, 0.862))
+
+tile : Tones × ℤ × F64 × F64 → (F64 × F64 → List Mark)
+  t, n, radius, shade ↦ dyed_tile t (hue n) radius shade
+
+dyed_tile : Tones × F64 × F64 × F64 → (F64 × F64 → List Mark)
+  t, turn, radius, shade ↦ (width, height ↦ [
+      Drafted (glossy (tinted t turn shade) width height radius) (Rect 0.0 0.0 width height),
+      Drafted (ridge t width height radius) (Rect 0.0 0.0 width height)])
+
+tinted : Tones × F64 × F64 → Gloss
+  t, turn, shade ↦ Gloss {
+      name = "tile " ⧺ show_float turn ⧺ " " ⧺ show_float shade
+          ⧺ (t.mode ▷ (Dark ↦ " dark"; Light ↦ " light")),
+      haze = dyed haze,
+      light = dyed sky,
+      middle = dyed blue,
+      deep = dyed navy,
+      highlight = dyed (Oklch 0.9369 0.031 252.69 1.0)}
+      where dyed = (colour ↦ in_bytes (shaded t (turned colour (turn - polar_hue)) shade))
+
+turned : Colour × F64 → Colour
+  Oklch lightness chroma angle alpha, by  ↦ Oklch lightness (chroma * 1.18) (angle + by) alpha
+  other, _                                ↦ other
+
+shaded : Tones × Colour × F64 → Colour
+  t, Oklch lightness chroma angle alpha, by  ↦ t.mode ▷ (
+      Dark  ↦ toward colour (Oklch 0.17 0.05 angle 1.0) by;
+      Light ↦ toward colour (Oklch 0.995 0.005 angle 1.0) (0.46 + by))
+      where colour = Oklch lightness chroma angle alpha
+  _, other, _                                ↦ other

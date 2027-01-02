@@ -1,0 +1,36 @@
+gives Table ⊎, Row ⊎, table_of, badge_wide
+
+use client/talk/rich/diagram/lettering (Words, is_divider, span_of_text)
+use std/data/list (any, drop_while, flat_map, rest_of, take)
+use std/number/float (maximum)
+use std/text/text (split, trim, upper, words)
+
+Row   = Row {name : Text, kind : Text, keys : List Text}
+Table = Table {title : Text, rows : List Row, pad : F64, kinds : F64, width : F64}
+
+table_of : Words × F64 → Table
+  said, size ↦
+      Table (said.lines ▷ (one ∷ _ ↦ one; [] ↦ "")) rows pad kinds (3.0 * pad + names + kinds)
+      where pad   = maximum 10.0 (size * 0.8),
+            rows  = flat_map (rest_of (drop_while said.lines (line ↦ ¬ is_divider line))) row_in,
+            names = fold rows 0.0 (most, row ↦
+                maximum most
+                    (span_of_text row.name size
+                        + fold (take row.keys 2) 0.0 (sum, key ↦
+                            sum + badge_wide key size + size * 0.4))),
+            kinds = fold rows 0.0 (most, row ↦ row.kind ▷ (
+                ""   ↦ most;
+                kind ↦ maximum most (span_of_text kind size + pad)))
+
+badge_wide : Text × F64 → F64
+  text, size ↦ span_of_text text (size * 0.72) + 2.0 * maximum 4.0 (size * 0.45)
+
+row_in : Text → List Row
+  line ↦ fold (words line) ([], []) ((said, keys), word ↦
+          keep (split (upper word) ",") (one ↦ any ["PK", "FK", "UK"] (key ↦ key = one)) ▷ (
+              []    ↦ (said ⧺ [word], keys);
+              found ↦ (said, keys ⧺ found)))
+      ▷ (
+          ([], _)             ↦ [];
+          ([name], keys)      ↦ [Row name "" keys];
+          (kind ∷ rest, keys) ↦ [Row (trim (join rest " ")) kind keys])

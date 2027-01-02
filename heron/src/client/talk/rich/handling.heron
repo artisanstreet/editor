@@ -1,0 +1,77 @@
+gives Handling ⊎, BlockMessage ⊎, untouched, handled, pointed_in, hidden_in, level_in, zoom_in,
+    pull_in, width_in, sizing, focus_in, pointing
+
+use std/data/list (any)
+use std/number/float (magnitude)
+use std/data/map (Map, drop, empty, find, put)
+
+Span         = (F64 × F64)
+Handling     = Handling {
+    pointed : Maybe (Text × ℤ),
+    hidden : Map Text (List ℤ),
+    levels : Map Text F64,
+    zooms : Map Text Span,
+    pull : Maybe (Text × Span),
+    widths : Map Text F64,
+    focuses : Map Text ℤ}
+BlockMessage = Probed Text ℤ
+             ⊎ Unpointed Text
+             ⊎ Flicked Text ℤ
+             ⊎ Levelled Text F64
+             ⊎ Pulled Text Span
+             ⊎ Dropped
+             ⊎ Zoomed Text Span
+             ⊎ Unzoomed Text
+             ⊎ Sized Text F64
+             ⊎ Focused Text ℤ
+
+untouched : Handling = Handling None empty empty empty None empty empty
+
+handled : Handling × BlockMessage → Handling
+  h, Probed key at     ↦ h {pointed = Some (key, at)}
+  h, Unpointed key      ↦ pointed_in h key ▷ (Some _ ↦ h {pointed = None}; None ↦ h)
+  h, Flicked key at     ↦ h {hidden = put h.hidden key (toggled (hidden_in h key) at)}
+  h, Levelled key size  ↦ h {levels = put h.levels key size}
+  h, Pulled key span    ↦ h {pull = Some (key, span)}
+  h, Dropped            ↦ h {pull = None}
+  h, Zoomed key span    ↦ h {pull = None, pointed = None, zooms = put h.zooms key span}
+  h, Unzoomed key       ↦ h {pull = None, zooms = drop h.zooms key}
+  h, Sized key width    ↦ h {widths = put h.widths key width}
+  h, Focused key at     ↦ h {pointed = None, focuses = put h.focuses key at}
+
+toggled : List ℤ × ℤ → List ℤ
+  all, at ↦ any all (one ↦ one = at) ▷ (True ↦ keep all (one ↦ one ≠ at); False ↦ at ∷ all)
+
+pointed_in : Handling × Text → Maybe ℤ
+  h, key ↦ h.pointed ▷ (
+      Some (block, at) ↦ block = key ▷ (True ↦ Some at; False ↦ None);
+      None             ↦ None)
+
+hidden_in : Handling × Text → List ℤ
+  h, key ↦ find h.hidden key ▷ (Some all ↦ all; None ↦ [])
+
+level_in : Handling × Text → Maybe F64
+  h, key ↦ find h.levels key
+
+zoom_in : Handling × Text → Maybe Span
+  h, key ↦ find h.zooms key
+
+pull_in : Handling × Text → Maybe Span
+  h, key ↦ h.pull ▷ (
+      Some (block, span) ↦ block = key ▷ (True ↦ Some span; False ↦ None);
+      None               ↦ None)
+
+width_in : Handling × Text × F64 → F64
+  h, key, usual ↦ find h.widths key ▷ (Some width ↦ width; None ↦ usual)
+
+sizing : Handling × Text → (F64 × F64 → Maybe BlockMessage)
+  h, key ↦ (width, _ ↦ magnitude (width - width_in h key 0.0) < 0.5 ▷ (
+      True  ↦ None;
+      False ↦ Some (Sized key width)))
+
+focus_in : Handling × Text → ℤ
+  h, key ↦ find h.focuses key ▷ (Some at ↦ at; None ↦ 0)
+
+pointing : Text × Maybe ℤ → BlockMessage
+  key, Some at  ↦ Probed key at
+  key, None     ↦ Unpointed key

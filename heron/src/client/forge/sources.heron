@@ -1,0 +1,55 @@
+gives content_at
+
+use client/forge/link (Link, Linking, answered)
+use mcp/address (is_public)
+use std/encoding/base64 (from_base64)
+use std/encoding/percent (from_percent)
+use std/protocol/http (Answer, HttpWrong, Policy, ask_with, defaults)
+use std/text/text (ends_with, lower, split_once, starts_with)
+
+largest = 64 * 1024 * 1024
+
+web : Policy =
+    defaults {timeout = 30000, most = largest, allowed = (_, place ↦ is_public place.address)}
+
+content_at : Link × Text → Task (Array Byte) ✗ Text needs Linking
+  _, ""      ⇒ ✗ "Not a valid path"
+  link, key  ⇒
+    place = starts_with key "/" ▷ (
+        True  ↦ forge_content link key;
+        False ↦ starts_with (lower key) "data:" ▷ (True ↦ embedded key; False ↦ web_content key))
+    ⇒ place
+
+forge_content : Link × Text → Task (Array Byte) ✗ Text needs Linking
+  link, path ⇒
+    Answer status _ content ← answered link path ▷ (✗ _ ✗ "Forge didn't answer")
+    ! received status content
+
+web_content : Text → Task (Array Byte) ✗ Text needs Linking
+  url ⇒
+    Answer status _ content ← ask_with web "GET" url [] [] ▷ (
+        ✗ HttpWrong 413 _ ✗ "Too large to preview";
+        ✗ _               ✗ "The file's server didn't answer")
+    ! received status content
+
+received : ℤ × Array Byte → Array Byte ✗ Text
+  status, content ↦ status ▷ (
+      found ↦ content when 200 ≤ found ∧ found < 300;
+      404   ✗ "File not found";
+      410   ✗ "File not found";
+      413   ✗ "Too large to preview";
+      _     ✗ "Couldn't read the file")
+
+embedded : Text → Task (Array Byte) ✗ Text
+  url ⇒ ! data_in url
+
+data_in : Text → Array Byte ✗ Text
+  url ↦ split_once url "," ▷ (
+      None                 ✗ "Not a valid path";
+      Some (before, after) ↦ ends_with (lower before) ";base64" ▷ (
+          True  ↦ from_base64 after ▷ (✗ _ ✗ "Not a valid path");
+          False ↦ from_percent after ▷ (✗ _ ✗ "Not a valid path") ▷ (found ↦ bytes found)))
+
+test data_in from "RFC 2397"
+  "data:text/plain;base64,SGVpCg=="  ↦ bytes "Hei\n"
+  "data:,A%20brief%20note"           ↦ bytes "A brief note"

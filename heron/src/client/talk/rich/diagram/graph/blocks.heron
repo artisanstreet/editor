@@ -1,0 +1,46 @@
+gives Entry ⊎, entries_in, compartments
+
+use client/talk/rich/diagram/source (Unread, sheeted)
+use std/data/list (flat_map)
+use std/text/text (split, split_once, trim, without_end)
+
+Entry = Single Text ⊎ Block Text (List Text)
+
+Open = Open {done : List Entry, head : Maybe Text, body : List Text}
+
+entries_in : Text → List Entry ✗ Unread
+  text ↦ fold (flat_map (sheeted text) broken_up) (Open [] None []) taken ▷ (open ↦
+      reverse (open.head ▷ (
+          Some head ↦ Block head (reverse open.body) ∷ open.done;
+          None      ↦ open.done)))
+
+broken_up : Text → List Text
+  line ↦ split_once (line ⧺ " ") " {" ▷ (
+      Some (head, rest) ↦ [head ⧺ "{"] ⧺ closed rest;
+      None              ↦ closed line)
+
+closed : Text → List Text
+  line ↦ without_end (trim line) "}" ▷ (Some body ↦ [body, "}"]; None ↦ [line])
+
+taken : Open × Text → Open
+  open, line ↦ (open.head, trim line) ▷ (
+      (_, "")          ↦ open;
+      (Some head, "}") ↦ Open (Block head (reverse open.body) ∷ open.done) None [];
+      (Some _, said)   ↦
+          open {body = reverse (keep (map (split said ";") trim) (one ↦ one ≠ "")) ⧺ open.body};
+      (None, said)     ↦ split_once said "{" ▷ (
+          Some (head, "") ↦ open {head = Some (trim head), body = []};
+          _               ↦ open {done = Single said ∷ open.done}))
+
+compartments : List (List Text) → Text
+  parts ↦ join (map (keep parts (part ↦ #part > 0)) (part ↦ join (map part trim) "\n")) "\n---\n"
+
+block_lines : Text → List (List Text) ✗ Unread
+  text ↦ map (entries_in text) (entry ↦ entry ▷ (
+      Single line     ↦ [line];
+      Block head body ↦ head ∷ body))
+
+test block_lines from "blocks and relations of class and entity diagrams, by hand"
+  "A ||--o{ B : has"          ↦ [["A ||--o{ B : has"]]
+  "A {\n  int id PK\n}\nB"    ↦ [["A", "int id PK"], ["B"]]
+  "class A { +one; +two() }"  ↦ [["class A", "+one", "+two()"]]

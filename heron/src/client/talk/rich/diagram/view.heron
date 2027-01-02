@@ -1,0 +1,99 @@
+gives diagram_view
+
+use client/parts (at, behind, growing, same)
+use client/shapes (rounded)
+use client/state (Message)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, scaled)
+use client/talk/rich/handling (Handling, width_in)
+use client/talk/rich/notes (sized)
+use client/talk/rich/tile (series)
+use client/theme (Mode, Tones, slab, veiled)
+use client/words as words
+use colour (Colour)
+use element (Element, Mark, Paint, Tall, box, phrase)
+use flex (Pack)
+use geometry (Point, Rect)
+use layout (Frame, Length, frame)
+use std/data/list (flat_map)
+use std/number/float (maximum, minimum)
+use text/paragraph (Flowing)
+use vector/drawing (Inking)
+use vector/path (Command)
+use vector/stroke (Cap, Join, Pen)
+
+diagram_view : Tones × Handling × Text × Scene → Element Message
+  t, handling, key, scene ↦ (box (growing {height = Pixels tall, clips = True})
+      (behind (_, _ ↦ flat_map shapes (shape ↦ marks_of t shape))
+          ∷ flat_map shapes (shape ↦ written t shape)))
+      {measured = sized handling key}
+      where tall   = maximum 120.0 (minimum 440.0 scene.height),
+            wide   = width_in handling key 704.0,
+            zoom   = minimum 1.0 (minimum (wide / scene.width) (tall / scene.height)),
+            shapes = scaled scene.shapes zoom ((wide - scene.width * zoom) / 2.0)
+                ((tall - scene.height * zoom) / 2.0)
+
+marks_of : Tones × Shape → List Mark
+  t, shape ↦ shape ▷ (
+      Slab place radius fill edge ↦ minimum radius (minimum place.width place.height / 2.0)
+          ▷ (round ↦
+              (fill ▷ (Some ink ↦ [Plate place (same round) (Solid (dyed t ink))]; None ↦ []))
+                  ⧺ outlined t
+                      (shifted (rounded place.width place.height round 0.0) (place.x, place.y))
+                      edge);
+      Trail path fill edge        ↦ (fill ▷ (
+              Some ink ↦ [Traced path (Filled True) (Solid (dyed t ink))];
+              None     ↦ [])) ⧺ outlined t path edge;
+      Word _ _ _ _ _ _            ↦ [])
+
+outlined : Tones × List Command × Maybe Stroke → List Mark
+  t, path, edge ↦ edge ▷ (
+      None                           ↦ [];
+      Some (Stroke ink width [])     ↦
+          [Traced path (Drawn (Pen width Dome Round)) (Solid (dyed t ink))];
+      Some (Stroke ink width dashes) ↦
+          [Traced path (Dashed (Pen width Butt Round) dashes) (Solid (dyed t ink))])
+
+shifted : List Command × Point → List Command
+  path, (x, y) ↦ map path (command ↦ command ▷ (
+      Move (a, b)           ↦ Move (a + x, b + y);
+      Line (a, b)           ↦ Line (a + x, b + y);
+      Arc r turn l s (a, b) ↦ Arc r turn l s (a + x, b + y);
+      other                 ↦ other))
+
+reach = 1000.0
+
+written : Tones × Shape → List (Element Message)
+  t, shape ↦ shape ▷ (
+      Word text (x, y) anchor size ink weight ↦ [box
+          (frame {
+              width = Pixels reach,
+              pinned = Some
+                  (at (x - (anchor ▷ (Starting ↦ 0.0; Middle ↦ reach / 2.0; Ending ↦ reach)))
+                      (y - size * 1.1)),
+              pack = anchor ▷ (Starting ↦ AtStart; Middle ↦ AtMiddle; Ending ↦ AtEnd)})
+          [phrase text ((words.within words.label (dyed t ink)) {
+              size = Some size,
+              tall = Some (Points (size * 1.5)),
+              weight = Some weight,
+              spacing = Some 0.0,
+              flowing = Some Single})]];
+      _ ↦ [])
+
+dyed : Tones × Ink → Colour
+  t, ink ↦ ink ▷ (
+      Node              ↦ slab t;
+      Soft              ↦ t.hover;
+      Ground            ↦ t.surface;
+      Edge              ↦ t.line_strong;
+      Wire              ↦ t.mode ▷ (
+          Dark  ↦ Oklch 0.5634 0.0 0.0 1.0;
+          Light ↦ Oklch 0.551 0.027 264.364 1.0);
+      Plain             ↦ t.text;
+      Ring              ↦ t.mode ▷ (
+          Dark  ↦ Oklch 0.2801 0.0 0.0 1.0;
+          Light ↦ Oklch 0.928 0.006 264.531 1.0);
+      Quiet             ↦ t.muted;
+      Canvas            ↦ t.background;
+      Hue n             ↦ series t (n mod 8);
+      Own red green blue alpha ↦ Srgba red green blue alpha;
+      Faded inner share ↦ veiled (dyed t inner) share)

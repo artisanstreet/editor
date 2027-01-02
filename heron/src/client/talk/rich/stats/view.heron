@@ -1,0 +1,103 @@
+gives stats_view
+
+use client/icons as icons
+use client/icons (icon)
+use client/parts (behind, column, full, none, same)
+use client/state (Message)
+use client/talk/rich/figures (Figure, plain)
+use client/talk/rich/handling (BlockMessage, Handling, pointed_in)
+use client/talk/rich/notes (note_card)
+use client/talk/rich/scale (sharpest)
+use client/talk/rich/stats/model (Mood, Tile, Trend, delta_told, mood_of, trend_of, value_told)
+use client/talk/rich/tile (tile)
+use client/theme (Tones, veiled)
+use client/words as words
+use colour (Colour)
+use element (Act, Content, Element, Lettering, Paint, Pointer, box, look, phrase, sliding)
+use geometry (Point)
+use layout (Align, Frame, Length, Sides, even, frame, spaced)
+use std/data/list (flat_map, numbered, runs_of)
+use text/paragraph (Flowing)
+use vector/drawing (Drawing)
+
+most_loose = 12
+
+stats_view : Tones × Handling × Text × List Tile → Element Message
+  t, handling, key, tiles ↦ #tiles ≤ most_loose ▷ (
+      True  ↦ strip t pointed key all;
+      False ↦ (box (column {width = full, height = Pixels 440.0})
+          (map (runs_of all 3) (row ↦ strip t pointed key row)))
+          {slides = Some sliding})
+      where all     = numbered tiles,
+            pointed = pointed_in handling key
+
+strip : Tones × Maybe ℤ × Text × List (ℤ × Tile) → Element Message
+  t, pointed, key, tiles ↦ box (spaced (frame {width = full, wraps = True, shrink = 0.0}) 8.0)
+      (map tiles (n, one ↦ cell t key n one (pointed = Some n)))
+
+cell : Tones × Text × ℤ × Tile × Bool → Element Message
+  t, key, n, one, is_pointed ↦ (box
+      (spaced
+          (column {
+              grow = 1.0,
+              width = Pixels 136.0,
+              least_width = Pixels 136.0,
+              padding = even 16.0})
+          4.0)
+      ([
+              behind (tile t n 12.0 0.12),
+              said (value_told one) words.heading t.text,
+              said one.label words.label (veiled t.text 0.87)] ⧺ lower t one
+          ⧺ (one.hint ▷ (
+              Some hint ↦ is_pointed ▷ (True ↦ [hinted t one.label hint]; False ↦ []);
+              None      ↦ []))))
+      {
+          tracks = one.hint ▷ (
+              Some _ ↦ Some (Pointer _ _ act ↦ Handled (act ▷ (
+                  Leaving ↦ Unpointed key;
+                  _       ↦ Probed key n)));
+              None   ↦ None)}
+
+said : Text × Lettering × Colour → Element Message
+  text, lettering, ink ↦ phrase text ((words.within lettering ink) {flowing = Some Folded})
+
+lower : Tones × Tile → List (Element Message)
+  t, one ↦ (delta_told one ▷ (Some change ↦ [pill t one change]; None ↦ []))
+          ⧺ (#one.spark ≥ 2 ▷ (True ↦ [sparkline t one.spark]; False ↦ []))
+      ▷ ([] ↦ []; all ↦ [box (frame {width = full, align = Centred, gap = Pixels 8.0}) all])
+
+pill : Tones × Tile × Text → Element Message
+  t, one, change ↦ (box
+      (frame {
+          align = Centred,
+          gap = Pixels 2.0,
+          padding = Sides (Pixels 4.0) (Pixels 2.0) (Pixels 6.0) (Pixels 2.0)})
+      [icon (arrow (trend_of one)) 12.0 ink, said change words.caption ink])
+      {look = (_ ↦ look {fill = Some (Solid (veiled t.background 0.83)), radii = same 6.0})}
+      where ink = mood_of one ▷ (Pleased ↦ t.success; Alarmed ↦ t.danger; Indifferent ↦ t.muted)
+
+arrow : Maybe Trend → Drawing
+  Some Up    ↦ icons.chevron_up
+  Some Down  ↦ icons.chevron_down
+  _          ↦ icons.minus
+
+sparkline : Tones × List F64 → Element Message
+  t, sizes ↦ (box (frame {height = Pixels 22.0, grow = 1.0, least_width = none}) []) {
+      content = Canvas (width, height ↦
+          plain [Path (points sizes width) 1.5 (veiled t.text 0.96) False] (width, height) t)}
+
+points : List F64 × F64 → List Point
+  sizes, width ↦ sharpest
+      (map (numbered sizes) (n, size ↦ (float n / float (#sizes - 1), 1.0 - size)))
+      (x, y ↦ (whole_part (floor (x * width)) ▷ (Some at ↦ at; None ↦ 0), y, y))
+
+hinted : Tones × Text × Text → Element Message
+  t, title, hint ↦ box
+      (frame {
+          width = Pixels 260.0,
+          height = none,
+          pinned = Some (Sides (Pixels 16.0) Auto Auto none)})
+      [note_card t
+          (spaced (frame {width = Pixels 260.0, pinned = Some (Sides none (Pixels 8.0) Auto Auto)})
+              4.0)
+          [said title (words.label {weight = Some 600}) t.text, said hint words.caption t.muted]]

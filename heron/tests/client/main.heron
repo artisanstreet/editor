@@ -8,6 +8,9 @@ use client/asking (question_here)
 use client/forge/book (Book, News, book_from, page_from, page_rows, heard, turned_to)
 use client/finding (hits_from)
 use client/forge/courier (Errand)
+use client/forge/pictures (shot_in)
+use client/talk/passages (Passage)
+use std/encoding/percent (from_percent)
 use client/owner (Owner)
 use client/pages/computers/roster as roster
 use client/pages/computers/roster (Roster, Computer, Reach)
@@ -166,6 +169,10 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
   desk, ("room", size), live  ⇒
     (width, height) = spot size
     ! live {room = Room width height 1.0}
+  desk, ("files", folder), live ⇒
+    (state, errands) = step live.state (Heard (Learned "" Expected))
+    state ← each_file desk folder errands state
+    ! live {state}
   desk, ("drop", path), live   ⇒ ⇒ with_step desk live (Enclosing [AtPath path])
   desk, ("draw", place), live  ⇒
     ← drawn desk.sources live place
@@ -173,6 +180,21 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
   desk, step, live ⇒
     state ← performed desk step live.state
     ! live {state}
+
+each_file : Post × Text × List Errand × State → Task State ✗ Text needs Rehearsing
+  _, _, [], state                             ⇒ ! state
+  desk, folder, Develop key ∷ rest, state     ⇒
+    content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
+    state   ← stepped desk state (Heard (Developed key (shot_in key content)))
+    ⇒ each_file desk folder rest state
+  desk, folder, _ ∷ rest, state               ⇒ ⇒ each_file desk folder rest state
+
+path_in : Text → Text
+  key ↦ split_once key "path=" ▷ (
+      Some (_, rest) ↦ split_once rest "&" ▷ (
+          Some (path, _) ↦ from_percent path ▷ (found ↦ found; ✗ _ ↦ path);
+          None           ↦ rest);
+      None           ↦ key)
 
 place_name : State → Text
   state ↦ state.place ▷ (Reading thread ↦ thread; _ ↦ "")

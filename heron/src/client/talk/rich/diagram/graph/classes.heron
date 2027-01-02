@@ -1,0 +1,167 @@
+gives classes_in
+
+use client/talk/rich/diagram/graph/blocks (Entry, compartments, entries_in)
+use client/talk/rich/diagram/graph/flow (Wardrobe, box_in, no_wardrobe, outfitted, style_line)
+use client/talk/rich/diagram/graph/model (
+    Box, Form, Graph, Kind, Link, Tip, Way, Weight, blank, linked, noted, way_in)
+use client/talk/rich/diagram/source (Unread, calm, headed, opened, pieces, unquoted)
+use std/data/list (any, find_first, flat_map)
+use std/text/text (
+    drop, ends_with, holds, replace, split, split_once, starts_with, trim, without_end,
+    without_start, words)
+
+Notes   =
+    Notes {names : List (Text × Text), marks : List (Text × Text), members : List (Text × Text)}
+Reading = Reading {graph : Graph, notes : Notes, wardrobe : Wardrobe}
+
+classes_in : Text → Graph ✗ Unread
+  text ↦ fold (entries_in text) (Reading (blank Class Down) (Notes [] [] []) no_wardrobe) read_entry
+      ▷ (reading ↦
+          outfitted
+              (reading.graph {
+                  boxes =
+                      map reading.graph.boxes (box ↦ box {label = labelled reading.notes box.id})})
+              reading.wardrobe)
+
+labelled : Notes × Text → Text
+  notes, id ↦ all_for notes.members id ▷ (members ↦ compartments [
+      all_for notes.marks id
+          ⧺ [find_first (reverse notes.names) (name, _ ↦ name = id) ▷ (
+              Some (_, said) ↦ said;
+              None           ↦ generic id)],
+      map (keep members (one ↦ ¬ is_method one)) generic,
+      map (keep members is_method) (one ↦ generic (signed one))])
+
+all_for : List (Text × Text) × Text → List Text
+  pairs, id ↦ flat_map pairs (name, said ↦ name = id ▷ (True ↦ [said]; False ↦ []))
+
+is_method : Text → Bool
+  text ↦ holds text "(" ∧ holds text ")"
+
+signed : Text → Text
+  text ↦ split_once text ")" ▷ (
+      Some (before, after) ↦ trim after ▷ (rest ↦ rest = "" ∨ starts_with rest ":" ▷ (
+          True  ↦ before ⧺ ")" ⧺ (rest = "" ▷ (True ↦ ""; False ↦ " " ⧺ rest));
+          False ↦ before ⧺ ") : " ⧺ rest));
+      None                 ↦ text)
+
+generic : Text → Text
+  text ↦ split text "~" ▷ ([before, inside, after] ↦ before ⧺ "<" ⧺ inside ⧺ ">" ⧺ after; _ ↦ text)
+
+read_entry : Reading × Entry → Reading
+  reading, entry ↦ entry ▷ (
+      Block head body ↦ without_start head "class " ▷ (
+          Some rest ↦ fold body (declared reading rest) (reading, line ↦
+              belonging reading (declared_id rest) line);
+          None      ↦ reading);
+      Single line     ↦ headed line "classdiagram" ▷ (
+          True  ↦ reading;
+          False ↦ style_of reading line ▷ (
+              Some dressed ↦ dressed;
+              None         ↦ words line ▷ (
+                  ["direction", way] ↦ way_in way ▷ (
+                      Some found ↦ reading {graph = reading.graph {way = found}};
+                      None       ↦ reading);
+                  _                  ↦ relation line ▷ (
+                      Some link ↦ related reading link;
+                      None      ↦ plain_line reading line)))))
+
+style_of : Reading × Text → Maybe Reading
+  reading, line ↦ starts_with line "class " ∧ #words line < 3 ▷ (
+      True  ↦ None;
+      False ↦ starts_with line "class " ∧ holds line "[" ▷ (
+          True  ↦ None;
+          False ↦ style_line reading.wardrobe line ▷ (
+              Some wardrobe ↦ Some (reading {wardrobe = wardrobe});
+              None          ↦ None)))
+
+plain_line : Reading × Text → Reading
+  reading, line ↦ without_start line "class " ▷ (
+      Some rest ↦ declared reading rest;
+      None      ↦ split_once line ">>" ▷ (
+          Some (mark, name) ↦ starts_with line "<<" ∧ trim name ≠ "" ▷ (
+              True  ↦ belonging (known reading (trim name) None) (trim name) (mark ⧺ ">>");
+              False ↦ reading);
+          None              ↦ pieces line ":" ▷ (
+              (id, Some member) ↦ #words id = 1 ▷ (
+                  True  ↦ belonging (known reading id None) id member;
+                  False ↦ reading);
+              _                 ↦ reading)))
+
+declared : Reading × Text → Reading
+  reading, rest ↦ (split_once rest " as ", box_in (trim rest)) ▷ (
+      (Some (said, id), _)    ↦ known reading (trim id) (Some (unquoted said));
+      (_, (id, Some said, _)) ↦ known reading (unquoted id) (Some said);
+      _                       ↦ known reading (declared_id rest) None)
+
+declared_id : Text → Text
+  rest ↦ split_once rest " as " ▷ (
+      Some (_, id) ↦ trim id;
+      None         ↦ split rest ":::" ▷ (
+          first ∷ _ ↦ box_in (trim first) ▷ ((id, Some _, _) ↦ unquoted id; _ ↦ unquoted first);
+          []        ↦ ""))
+
+known : Reading × Text × Maybe Text → Reading
+  reading, id, said ↦ reading {
+      graph = reading.graph {boxes = noted reading.graph.boxes id None None Square},
+      notes = said ▷ (
+          Some name ↦ reading.notes {names = reading.notes.names ⧺ [(id, name)]};
+          None      ↦ reading.notes)}
+
+belonging : Reading × Text × Text → Reading
+  reading, id, line ↦ starts_with line "<<" ∧ ends_with line ">>" ▷ (
+      True  ↦ reading {notes = reading.notes {marks = reading.notes.marks ⧺ [(id, line)]}};
+      False ↦ reading {notes = reading.notes {members = reading.notes.members ⧺ [(id, line)]}})
+
+related : Reading × Link → Reading
+  reading, link ↦ known (known reading link.from None) link.until None ▷ (found ↦
+      found {graph = found.graph {links = found.graph.links ⧺ [link]}})
+
+strokes : List (Text × Tip × Tip × Weight) = [
+    ("<|..", Triangle, Blunt, Dotted),
+    ("..|>", Blunt, Triangle, Dotted),
+    ("<|--", Triangle, Blunt, Usual),
+    ("--|>", Blunt, Triangle, Usual),
+    ("*-->", Kite True, Dart, Usual),
+    ("o-->", Kite False, Dart, Usual),
+    ("*--", Kite True, Blunt, Usual),
+    ("--*", Blunt, Kite True, Usual),
+    ("o--", Kite False, Blunt, Usual),
+    ("--o", Blunt, Kite False, Usual),
+    ("<..", Dart, Blunt, Dotted),
+    ("..>", Blunt, Dart, Dotted),
+    ("<--", Dart, Blunt, Usual),
+    ("-->", Blunt, Dart, Usual),
+    ("..", Blunt, Blunt, Dotted),
+    ("--", Blunt, Blunt, Usual)]
+
+relation : Text → Maybe Link
+  line ↦ pieces line ":" ▷ ((ends, said) ↦ fold strokes None (found, (mark, start, end, weight) ↦
+      found ▷ (
+          Some _ ↦ found;
+          None   ↦ split_once ends mark ▷ (
+              Some (left, right) ↦
+                  (unquoted_end (trim left), unquoted_start (trim right)) ▷ (((a, near), (b, far)) ↦
+                      a = "" ∨ b = "" ▷ (
+                          True  ↦ None;
+                          False ↦ Some ((linked a b said) {
+                              near = near,
+                              far = far,
+                              start = start,
+                              end = end,
+                              weight = weight})));
+              None               ↦ None))))
+
+unquoted_end : Text → Text × Maybe Text
+  text ↦ without_end text "\"" ▷ (
+      Some rest ↦ split_once rest "\"" ▷ (
+          Some (id, count) ↦ trim id ▷ ("" ↦ (count, None); name ↦ (name, Some count));
+          None             ↦ (text, None));
+      None      ↦ (text, None))
+
+unquoted_start : Text → Text × Maybe Text
+  text ↦ without_start text "\"" ▷ (
+      Some rest ↦ split_once rest "\"" ▷ (
+          Some (count, id) ↦ trim id ▷ ("" ↦ (count, None); name ↦ (name, Some count));
+          None             ↦ (text, None));
+      None      ↦ (text, None))

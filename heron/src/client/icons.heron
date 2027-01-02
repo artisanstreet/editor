@@ -6,7 +6,7 @@ gives icon, whole, git_branch, arrows_horizontal, circle_dashed, circle_dot, cir
     tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
     opencode, antigravity, message_circle, folder_plus, arrow_left, x, circle_check, pencil, bell,
     trash, moon, sun, settings, step_right, refresh, alert_triangle, download, plug_connected,
-    sparkles, starburst, wordmark_stacked, opencode_light, file_off
+    sparkles, starburst, wordmark_stacked, opencode_light, file_off, minus, zoom_out
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -53,6 +53,8 @@ use svg "client/svg/terminal-2.svg" as terminal
 use svg "client/svg/check.svg" as check
 use svg "client/svg/arrow-left.svg" as arrow_left
 use svg "client/svg/x.svg" as x
+use svg "client/svg/minus.svg" as minus
+use svg "client/svg/zoom-out.svg" as zoom_out
 use svg "client/svg/circle-check.svg" as circle_check
 use svg "client/svg/pencil.svg" as pencil
 use svg "client/svg/bell.svg" as bell

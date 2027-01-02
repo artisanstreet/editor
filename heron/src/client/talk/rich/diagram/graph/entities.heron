@@ -1,0 +1,74 @@
+gives entities_in
+
+use client/talk/rich/diagram/graph/blocks (Entry, compartments, entries_in)
+use client/talk/rich/diagram/graph/flow (box_in)
+use client/talk/rich/diagram/graph/model (
+    Box, Form, Graph, Kind, Link, Tip, Way, Weight, blank, linked, noted, way_in)
+use client/talk/rich/diagram/source (Unread, headed, pieces, unquoted)
+use std/data/list (drop, flat_map, take)
+use std/text/text (characters, from_characters, split_once, trim, words)
+
+Entities = Entities {graph : Graph, rows : List (Text × List Text)}
+
+entities_in : Text → Graph ✗ Unread
+  text ↦ fold (entries_in text) (Entities (blank Entity Down) []) read_entry ▷ (found ↦
+      found.graph {
+          boxes = map found.graph.boxes (box ↦ box {
+              label = compartments [
+                  [box.label],
+                  flat_map found.rows (id, rows ↦ id = box.id ▷ (True ↦ rows; False ↦ []))]})})
+
+read_entry : Entities × Entry → Entities
+  found, entry ↦ entry ▷ (
+      Block head body ↦
+          known found head ▷ (kept ↦ kept {rows = kept.rows ⧺ [(name_of head, body)]});
+      Single line     ↦ headed line "erdiagram" ▷ (
+          True  ↦ found;
+          False ↦ words line ▷ (
+              ["direction", way] ↦ way_in way ▷ (
+                  Some turned ↦ found {graph = found.graph {way = turned}};
+                  None        ↦ found);
+              _                  ↦ relation line ▷ (
+                  Some link ↦ known (known found link.from) link.until ▷ (kept ↦
+                      kept {graph = kept.graph {links = kept.graph.links ⧺ [link]}});
+                  None      ↦ known found line))))
+
+name_of : Text → Text
+  text ↦ box_in text ▷ ((id, Some _, _) ↦ unquoted id; _ ↦ unquoted text)
+
+known : Entities × Text → Entities
+  found, text ↦ found {
+      graph = found.graph {
+          boxes = noted found.graph.boxes (name_of text) (box_in text ▷ ((_, said, _) ↦ said)) None
+              Square}}
+
+relation : Text → Maybe Link
+  line ↦ pieces line ":" ▷ ((ends, said) ↦ (split_once ends "--", split_once ends "..") ▷ (
+      (Some (left, right), _) ↦ joined left right said Usual;
+      (_, Some (left, right)) ↦ joined left right said Dotted;
+      _                       ↦ None))
+
+joined : Text × Text × Maybe Text × Weight → Maybe Link
+  left, right, said, weight ↦ (#from - 2, #until) ▷ ((kept, _) ↦ kept < 1 ∨ #until < 3 ▷ (
+      True  ↦ None;
+      False ↦ (linked (unquoted (from_characters (take from kept)))
+              (unquoted (from_characters (drop until 2)))
+              (said ▷ (Some text ↦ Some (unquoted text); None ↦ None))
+          ▷ (link ↦
+              Some
+                  (link {
+                      start = tip_of (from_characters (drop from kept)),
+                      end = tip_of (from_characters (take until 2)),
+                      weight = weight})))))
+      where from  = characters (trim left),
+            until = characters (trim right)
+
+tip_of : Text → Tip
+  "||"  ↦ Crow False False
+  "|o"  ↦ Crow False True
+  "o|"  ↦ Crow False True
+  "}|"  ↦ Crow True False
+  "|{"  ↦ Crow True False
+  "}o"  ↦ Crow True True
+  "o{"  ↦ Crow True True
+  _     ↦ Blunt

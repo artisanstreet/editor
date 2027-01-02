@@ -1,0 +1,109 @@
+gives timeline_in
+
+use client/talk/rich/diagram/charts/reading (called)
+use client/talk/rich/diagram/lettering (Words, measured, measured_at, span_of_text)
+use client/talk/rich/diagram/scene (
+    Anchor, Ink, Scene, Shape, Stroke, disc, lettered, line, plated, ranging, thin)
+use client/talk/rich/diagram/source (Unread, calm, headed, keyword, parted, sheeted, unquoted)
+use geometry (Point, Rect)
+use std/data/list (drop, flat_map, last, numbered, zip)
+use std/number/float (maximum)
+use std/text/text (starts_with, trim, without_start)
+use vector/path (Command)
+
+Event = Event {time : Text, told : List Text, section : Maybe Text}
+Years = Years {title : Text, is_down : Bool, section : Maybe Text, events : List Event}
+
+size = 12.6
+tall = 18.9
+
+timeline_in : Text → Scene ✗ Unread
+  text ↦ fold (sheeted text) (Years "" False None []) read_line ▷ (years ↦ years.is_down ▷ (
+      True  ↦ downwards years;
+      False ↦ across years))
+
+read_line : Years × Text → Years
+  years, line ↦ headed line "timeline" ▷ (
+      True  ↦ years {is_down = calm line = "timeline td" ∨ calm line = "timeline tb"};
+      False ↦ (called line "title", keyword line "section") ▷ (
+          (Some title, _)   ↦ years {title = title};
+          (_, Some section) ↦ years {section = Some section};
+          _                 ↦ without_start line ":" ▷ (
+              Some rest ↦ reverse years.events ▷ (
+                  last ∷ earlier ↦ years {
+                      events = reverse (last {told = last.told ⧺ parted rest ':'} ∷ earlier)};
+                  []             ↦ years);
+              None      ↦ parted line ':' ▷ (
+                  time ∷ told ↦ years {
+                      events = years.events ⧺ [Event time told years.section],
+                      section = None};
+                  []          ↦ years))))
+
+title_shapes : Text × F64 → List Shape
+  title, wide ↦ lettered (measured title 16.0) (wide / 2.0, 44.0) 14.0 1.5 Middle Plain
+
+title_room : Years → F64
+  years ↦ years.title = "" ▷ (True ↦ 30.0; False ↦ 70.0)
+
+event_shapes : Event × List Words × Rect × Point × Point × Anchor → List Shape
+  event, told, place, (x, y), (edge_x, edge_y), anchor ↦
+      [
+              Trail [Move (x, y), Line (edge_x, edge_y)] None (Some (Stroke Edge 2.0 [4.0, 2.0])),
+              Slab (Rect (x - 8.0) (y - 8.0) 16.0 16.0) 8.0 (Some Node) (line Edge 2.0),
+              plated place 5.0 Node Edge,
+              Word event.time (text_x, place.y + 20.0) anchor 14.0 Plain 700]
+          ⧺ map (numbered (flat_map told ((Words lines _ _) ↦ lines))) (n, text ↦
+              Word text (text_x, place.y + 40.0 + float n * tall) anchor size Plain 400)
+      where text_x = anchor ▷ (Starting ↦ place.x + 8.0; _ ↦ place.x + place.width / 2.0)
+
+told_in : Event × F64 → List Words
+  event, widest ↦ map event.told (text ↦ measured_at (unquoted text) size widest 1.5)
+
+height_of : List Words → F64
+  told ↦ fold told 0 (sum, (Words lines _ _) ↦ sum + #lines) ▷ (
+      0     ↦ 31.5;
+      lines ↦ 51.15 + float (lines - 1) * tall)
+
+across : Years → Scene
+  years ↦ Scene wide (title_room years + sections + high + 130.0)
+      (title_shapes years.title wide ⧺ [thin (30.0, y) (wide - 30.0, y) Edge 3.0]
+          ⧺ flat_map (numbered (zip years.events told)) (n, (event, words) ↦
+              30.0 + float n * 160.0 ▷ (x ↦
+              sign_of event ▷ (sign ↦
+              lettered sign (x + 60.0, title_room years + 24.0 + sign.height / 2.0) 14.0 1.5 Middle
+                      Plain
+                  ⧺ event_shapes event words
+                      (Rect x (y + 30.0) 120.0 (maximum 80.0 (height_of words))) (x + 60.0, y)
+                      (x + 60.0, y + 30.0) Middle))))
+      where told     = map years.events (event ↦ told_in event 104.0),
+            high     = fold told 80.0 (most, words ↦ maximum most (height_of words)),
+            sections = fold years.events 0.0 (most, event ↦ event.section ▷ (
+                None   ↦ most;
+                Some _ ↦ maximum most ((sign_of event).height + 16.0))),
+            wide     = 60.0 + maximum 120.0 (float (#years.events) * 160.0 - 40.0),
+            y        = title_room years + sections + 60.0
+
+sign_of : Event → Words
+  event ↦ event.section ▷ (Some name ↦ measured_at name 14.0 120.0 1.5; None ↦ Words [] 0.0 0.0)
+
+downwards : Years → Scene
+  years ↦ Scene wide (low + 30.0)
+      (title_shapes years.title wide ⧺ [thin (50.0, top) (50.0, low) Edge 3.0] ⧺ shapes)
+      where top                 = title_room years + 30.0,
+            (shapes, next, far) = fold years.events ([], top, 120.0) ((done, y, far), event ↦
+                told_in event 344.0 ▷ (told ↦
+                sign_of event ▷ (sign ↦
+                (sign.height > 0.0 ▷ (True ↦ y + sign.height + 12.0; False ↦ y)) ▷ (at ↦
+                height_of told ▷ (high ↦
+                ranging
+                    (fold told (span_of_text event.time 14.0) (most, words ↦
+                            maximum most words.width) + 16.0)
+                    120.0 360.0
+                ▷ (span ↦ (
+                    done ⧺ lettered sign (90.0, y + sign.height / 2.0) 14.0 1.5 Starting Plain
+                        ⧺ event_shapes event told (Rect 90.0 at span high) (50.0, at + high / 2.0)
+                            (90.0, at + high / 2.0) Starting,
+                    at + high + 40.0,
+                    maximum far span))))))),
+            low                 = maximum (top + 80.0) (next - 40.0),
+            wide                = 120.0 + far

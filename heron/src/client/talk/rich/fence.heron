@@ -1,0 +1,70 @@
+gives Fence ⊎, Envelope ⊎, Block ⊎, fence_of
+
+use client/talk/rich/chart/model (Chart, chart_in)
+use client/talk/rich/compare/model (Comparison, comparison_in)
+use client/talk/rich/diagram/diagram (drawing_of)
+use client/talk/rich/diagram/scene (Scene)
+use client/talk/rich/fields (Wrong, spoken)
+use client/talk/rich/heatmap/model (Heatmap, heatmap_in)
+use client/talk/rich/hierarchy/model (Hierarchy, hierarchy_in)
+use client/talk/rich/spans/model (Timeline, timeline_in)
+use client/talk/rich/stats/model (Tile, tiles_in)
+use json (is_object, read)
+use std/data/list (find_first)
+use std/format/json (Json, read_json)
+use std/text/text (replace, without_start)
+
+Block    = Stats (List Tile)
+         ⊎ Plotted Chart
+         ⊎ Heated Heatmap
+         ⊎ Nested Hierarchy
+         ⊎ Timed Timeline
+         ⊎ Compared Comparison
+Envelope = Envelope {block : Block, title : Maybe Text, subtitle : Maybe Text, caption : Maybe Text}
+Fence    = Ordinary
+         ⊎ Sketched Scene
+         ⊎ Pending Text
+         ⊎ Ready Envelope
+         ⊎ Broken {kind : Text, why : Text}
+
+kinds : List (Text × (Json → Block ✗ Wrong)) = [
+    ("stats", (spec ↦ Stats (tiles_in spec))),
+    ("chart", (spec ↦ Plotted (chart_in spec))),
+    ("heatmap", (spec ↦ Heated (heatmap_in spec))),
+    ("hierarchy", (spec ↦ Nested (hierarchy_in spec))),
+    ("spans", (spec ↦ Timed (timeline_in spec))),
+    ("image-compare", (spec ↦ Compared (comparison_in spec)))]
+
+fence_of : Maybe Text × Bool × Text → Fence
+  Some "mermaid", True, source  ↦ drawing_of source ▷ (scene ↦ Sketched scene; ✗ _ ↦ Ordinary)
+  language, is_closed, source   ↦
+      (language ▷ (Some name ↦ without_start name "artisan-"; None ↦ None)) ▷ (
+          None      ↦ Ordinary;
+          Some kind ↦ find_first kinds (name, _ ↦ name = kind) ▷ (
+              None             ↦ Ordinary;
+              Some (_, reader) ↦ is_closed ▷ (
+                  False ↦ Pending (replace kind "-" " ");
+                  True  ↦ enveloped source reader ▷ (
+                      found       ↦ Ready found;
+                      ✗ Wrong why ↦ Broken kind why))))
+
+enveloped : Text × (Json → Block ✗ Wrong) → Envelope ✗ Wrong
+  source, reader ↦
+      read source
+          ▷ (✗ _ ✗ Wrong ("the JSON does not parse" ⧺ where_wrong source))
+          ▷ (spec ↦ is_object spec ▷ (
+              False ✗ Wrong "the spec must be a JSON object";
+              True  ↦ reader spec ▷ (block ↦
+                  Envelope block (spoken spec "title")
+                      (is_bare block ▷ (True ↦ None; False ↦ spoken spec "subtitle"))
+                      (is_bare block ▷ (True ↦ None; False ↦ spoken spec "caption")))))
+
+where_wrong : Text → Text
+  source ↦ read_json source ▷ (
+      _       ↦ "";
+      ✗ error ↦ ": " ⧺ error.reason ⧺ " at line " ⧺ decimal error.line ⧺ " column "
+          ⧺ decimal error.column)
+
+is_bare : Block → Bool
+  Compared _  ↦ False
+  _           ↦ True

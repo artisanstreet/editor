@@ -1,0 +1,104 @@
+gives Way ⊎, Form ⊎, Tip ⊎, Weight ⊎, Dress ⊎, Box ⊎, Link ⊎, Group ⊎, Note ⊎, Kind ⊎, Graph ⊎,
+    bare, linked, way_in, is_across, blank, noted, grouped, dressed
+
+use client/talk/rich/diagram/scene (Ink)
+use client/talk/rich/diagram/source (calm)
+use std/data/list (any)
+
+Way    = Down ⊎ Up ⊎ Across ⊎ Back
+Form   = Square ⊎ Curved ⊎ Stadium ⊎ Routine ⊎ Cylinder ⊎ Round ⊎ Doubled ⊎ Flag ⊎ Rhombus ⊎ Hexagon
+       ⊎ Leaning ⊎ Reclining ⊎ Narrowing ⊎ Widening ⊎ Begin ⊎ Finish ⊎ Fork
+Tip    = Blunt
+       ⊎ Arrow
+       ⊎ Ball
+       ⊎ Crossed
+       ⊎ Triangle
+       ⊎ Dart
+       ⊎ Kite Bool
+       ⊎ Crow {many : Bool, zero : Bool}
+Weight = Usual ⊎ Dotted ⊎ Thick ⊎ Unseen
+Dress  = Dress {
+    fill : Maybe Ink,
+    edge : Maybe Ink,
+    width : Maybe F64,
+    dashes : List F64,
+    ink : Maybe Ink}
+Box    = Box {id : Text, label : Text, form : Form, dress : Dress}
+Link   = Link {
+    from : Text,
+    until : Text,
+    label : Maybe Text,
+    near : Maybe Text,
+    far : Maybe Text,
+    start : Tip,
+    end : Tip,
+    weight : Weight,
+    dress : Dress}
+Group  = Group {
+    id : Text,
+    label : Text,
+    parent : Maybe Text,
+    members : List Text,
+    way : Maybe Way,
+    dress : Dress}
+Note   = Note {target : Text, label : Text, is_left : Bool}
+Kind   = Flow ⊎ State ⊎ Class ⊎ Entity ⊎ Requirement
+Graph  = Graph {
+    kind : Kind,
+    way : Way,
+    boxes : List Box,
+    links : List Link,
+    groups : List Group,
+    notes : List Note}
+
+blank : Kind × Way → Graph
+  kind, way ↦ Graph kind way [] [] [] []
+
+bare : Dress = Dress None None None [] None
+
+linked : Text × Text × Maybe Text → Link
+  from, until, label ↦ Link from until label None None Blunt Arrow Usual bare
+
+way_in : Text → Maybe Way
+  text ↦ calm text ▷ (
+      "td" ↦ Some Down;
+      "tb" ↦ Some Down;
+      "bt" ↦ Some Up;
+      "lr" ↦ Some Across;
+      "rl" ↦ Some Back;
+      _    ↦ None)
+
+is_across : Way → Bool
+  Across  ↦ True
+  Back    ↦ True
+  _       ↦ False
+
+noted : List Box × Text × Maybe Text × Maybe Form × Form → List Box
+  boxes, id, label, form, usual ↦ any boxes (box ↦ box.id = id) ▷ (
+      True  ↦ map boxes (box ↦ box.id = id ▷ (
+          True  ↦ box {
+              label = label ▷ (Some said ↦ said; None ↦ box.label),
+              form = form ▷ (Some found ↦ found; None ↦ box.form)};
+          False ↦ box));
+      False ↦ boxes
+          ⧺ [Box id (label ▷ (Some said ↦ said; None ↦ id))
+              (form ▷ (Some found ↦ found; None ↦ usual)) bare])
+
+grouped : List Group × List Text × Text → List Group
+  groups, [], _              ↦ groups
+  groups, inner ∷ outer, id  ↦ any groups (group ↦
+          any group.members (one ↦ one = id) ∧ ¬ any outer (one ↦ one = group.id))
+      ▷ (
+          True  ↦ groups;
+          False ↦ map groups (group ↦ group.id = inner ▷ (
+              True  ↦ group {members = group.members ⧺ [id]};
+              False ↦ group {members = keep group.members (one ↦ one ≠ id)})))
+
+dressed : Dress × Dress → Dress
+  under, over ↦ Dress (first_of over.fill under.fill) (first_of over.edge under.edge)
+      (first_of over.width under.width) (over.dashes ▷ ([] ↦ under.dashes; some ↦ some))
+      (first_of over.ink under.ink)
+
+first_of : ∀ A. Maybe A × Maybe A → Maybe A
+  Some found, _  ↦ Some found
+  None, other    ↦ other

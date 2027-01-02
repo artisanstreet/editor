@@ -1,0 +1,101 @@
+gives columns_in
+
+use client/talk/rich/amounts (exact)
+use client/talk/rich/diagram/charts/reading (called, listed, number)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, disc, line)
+use client/talk/rich/diagram/source (Unread, keyword, sheeted, unquoted)
+use geometry (Rect)
+use std/data/list (count, flat_map, numbered, range, take)
+use std/number/float (maximum, minimum)
+use std/number/integer (larger)
+use std/text/text (split_once, starts_with, words)
+use vector/path (Command)
+
+Form   = Bars ⊎ Curve
+Series = Series {form : Form, values : List F64}
+Plot   = Plot {
+    title : Text,
+    across : Text,
+    names : List Text,
+    up : Text,
+    low : Maybe F64,
+    high : Maybe F64,
+    series : List Series}
+
+left   = 100.0
+width  = 400.0
+height = 250.0
+
+columns_in : Text → Scene ✗ Unread
+  text ↦ drawn (fold (sheeted text) (Plot "" "" [] "" None None []) read_line)
+
+read_line : Plot × Text → Plot
+  plot, line ↦ (called line "title", keyword line "x-axis", keyword line "y-axis") ▷ (
+      (Some title, _, _) ↦ plot {title = title};
+      (_, Some rest, _)  ↦ split_once rest "[" ▷ (
+          Some (label, _) ↦ plot {across = unquoted label, names = listed rest};
+          None            ↦ split_once rest "-->" ▷ (
+              Some _ ↦ plot;
+              None   ↦ plot {names = listed rest}));
+      (_, _, Some rest)  ↦ split_once rest "-->" ▷ (
+          Some (before, high) ↦ reverse (words before) ▷ (
+              low ∷ label ↦ plot {
+                  low = number low,
+                  high = number high,
+                  up = unquoted (join (reverse label) " ")};
+              []          ↦ plot {high = number high});
+          None                ↦ plot {up = unquoted rest});
+      _                  ↦ (valued line "bar", valued line "line") ▷ (
+          (Some values, _) ↦ plot {series = plot.series ⧺ [Series Bars values]};
+          (_, Some values) ↦ plot {series = plot.series ⧺ [Series Curve values]};
+          _                ↦ plot))
+
+valued : Text × Text → Maybe (List F64)
+  line, word ↦ starts_with line word ▷ (
+      False ↦ None;
+      True  ↦
+          flat_map (listed line) (one ↦ number one ▷ (Some value ↦ [value]; None ↦ [])) ▷ (values ↦
+              #values = 0 ▷ (True ↦ None; False ↦ Some values)))
+
+drawn : Plot → Scene
+  plot ↦ Scene 540.0 (top + height + 80.0)
+      ((plot.title ▷ ("" ↦ []; title ↦ [Word title (270.0, 57.5) Middle 14.0 Plain 400]))
+          ⧺ [Slab (Rect left top width height) 0.0 None (line Wire 1.0)]
+          ⧺ flat_map (range 0 5) (n ↦
+              top + height - float n / 5.0 * height ▷ (y ↦ [
+              Trail [Move (left, y), Line (left + width, y)] None
+                  (Some (Stroke Ring 1.0 [2.0, 2.0])),
+              Word (exact (floor (low + float n / 5.0 * reach + 0.5))) (left - 5.0, y + 4.67) Ending
+                  11.2 Plain 400]))
+          ⧺ map (numbered (take plot.names places)) (n, name ↦
+              Word name (centre n, top + height + 20.0) Middle 12.6 Plain 400)
+          ⧺ (plot.across ▷ (
+              ""   ↦ [];
+              name ↦ [Word name (left + width / 2.0, top + height + 40.0) Middle 14.0 Plain 400]))
+          ⧺ (plot.up ▷ ("" ↦ []; name ↦ [Word name (40.0, top - 12.5) Starting 14.0 Plain 400]))
+          ⧺ flat_map (numbered plot.series) (n, (Series form values) ↦ form ▷ (
+              Bars  ↦ count (take plot.series n) is_bars ▷ (at ↦ map (numbered values) (i, value ↦
+                  height_of value ▷ (tall ↦
+                  Slab
+                      (Rect (left + float i * room + room * 0.1 + float at * wide)
+                          (top + height - tall) wide tall)
+                      0.0 (Some (Hue n)) None)));
+              Curve ↦ map (numbered values) (i, value ↦ (centre i, top + height - height_of value))
+                  ▷ (points ↦
+                      (points ▷ (
+                              []           ↦ [];
+                              first ∷ rest ↦ [Trail (Move first ∷ map rest (point ↦ Line point))
+                                  None (line (Hue n) 2.0)]))
+                          ⧺ map points (at ↦ disc at 4.0 (Some (Hue n)) (line Canvas 1.0))))))
+      where top       = plot.title = "" ∧ plot.up = "" ▷ (True ↦ 40.0; False ↦ 70.0),
+            all       = flat_map plot.series (series ↦ series.values),
+            low       = plot.low ▷ (Some value ↦ value; None ↦ fold all 0.0 minimum),
+            high      = plot.high ▷ (Some value ↦ value; None ↦ fold all 0.0 maximum),
+            reach     = high > low ▷ (True ↦ high - low; False ↦ 1.0),
+            places    = fold plot.series (larger 1 (#plot.names)) (most, series ↦
+                larger most (#series.values)),
+            room      = width / float places,
+            is_bars   = ((Series form _) ↦ form = Bars),
+            wide      = room * 0.8 / float (larger 1 (count plot.series is_bars)),
+            centre    = (i ↦ left + (float i + 0.5) * room),
+            height_of = (value ↦ minimum height (maximum 0.0 ((value - low) / reach * height)))

@@ -1,0 +1,340 @@
+gives Chart ⊎, Kind ⊎, Axis ⊎, Place ⊎, Note ⊎, Limit ⊎, Series ⊎, Track, chart_in, tracks, y_ticks,
+    y_axis, x_domain, band, resolved, x_told, x_tick, value_at, nearest, at_or_above, has_values,
+    limit_level, stacks
+
+use client/talk/rich/amounts (exact, told)
+use client/talk/rich/fields (
+    Wrong, flag_in, known_in, list_in, needed, number_in, or_else, perhaps, spoken, text_in)
+use client/talk/rich/scale (Domain, Ticks, contains, domain, domain_of, nice_ticks, span_of)
+use std/data/list (any, find_first, flat_map, item, largest, numbered, range, sorted_by, zip)
+use std/data/map (Map, empty, find, has, put)
+use std/format/json (Json)
+use std/number/float (equal, infinity, is_finite, magnitude, maximum, minimum, read_float)
+use std/text/text (trim)
+
+Kind   = Lined ⊎ Filled ⊎ Barred ⊎ Scattered
+Place  = Numbered F64 ⊎ Named Text
+Axis   = Axis {label : Maybe Text, unit : Maybe Text, least : Maybe F64, most : Maybe F64}
+Note   = Note {x : Maybe Place, until : Maybe Place, y : Maybe F64, label : Text}
+Limit  = Limit {name : Text, least : F64, most : F64, step : Maybe F64, level : F64}
+Series = Series {name : Text, points : List (F64 × Maybe F64)}
+Chart  = Chart {
+    kind : Kind,
+    is_stacked : Bool,
+    is_shared : Bool,
+    x : Axis,
+    y : Axis,
+    notes : List Note,
+    limits : List Limit,
+    has_legend : Bool,
+    names : Maybe (List Text),
+    xs : List F64,
+    series : List Series}
+Track  = List (F64 × Maybe (F64 × F64))
+
+Given  = Listed (List (Maybe F64)) ⊎ Dotted (List (Place × Maybe F64))
+Source = Source {name : Text, data : Given}
+Roster = Roster {names : List Text, count : ℤ, found : Map Text ℤ}
+
+chart_in : Json → Chart ✗ Wrong
+  spec ↦ bounded
+      (built
+          (Chart {
+              kind = or_else spec "mark" kind_in Lined,
+              is_stacked = or_else spec "stacked" flag_in False,
+              is_shared = or_else spec "normalize" flag_in False,
+              x = or_else spec "x" axis_in no_axis,
+              y = or_else spec "y" axis_in no_axis,
+              notes = or_else spec "annotations" (list_in note_in) [],
+              limits = flat_map (or_else spec "params" (list_in limit_in) []) (found ↦ found),
+              has_legend = False,
+              names = perhaps spec "categories" (list_in text_in),
+              xs = [],
+              series = []})
+          (needed spec "series" (list_in source_in)))
+
+no_axis = Axis None None None None
+
+kind_in : Json → Kind ✗ Wrong
+  value ↦
+      known_in value [("line", Lined), ("area", Filled), ("bar", Barred), ("scatter", Scattered)]
+
+axis_in : Json → Axis ✗ Wrong
+  spec ↦ Axis (spoken spec "label") (spoken spec "unit") (perhaps spec "min" number_in)
+      (perhaps spec "max" number_in)
+
+note_in : Json → Note ✗ Wrong
+  spec ↦ Note (perhaps spec "x" place_in) (perhaps spec "x_end" place_in)
+      (perhaps spec "y" number_in) (trim (or_else spec "label" text_in ""))
+
+place_in : Json → Place ✗ Wrong
+  Str text  ↦ Named text
+  other     ↦ Numbered (number_in other)
+
+limit_in : Json → List Limit ✗ Wrong
+  spec ↦ or_else spec "kind" text_in "threshold" ▷ (
+      "threshold" ↦ [Limit (spoken spec "label" ▷ (Some name ↦ name; None ↦ "Threshold"))
+          (needed spec "min" number_in) (needed spec "max" number_in)
+          (perhaps spec "step" number_in) (needed spec "value" number_in)];
+      _           ↦ [])
+
+source_in : Json → Source ✗ Wrong
+  spec ↦ trim (or_else spec "name" text_in "") ▷ (name ↦
+      (perhaps spec "values" (list_in size_in), perhaps spec "points" (list_in dot_in)) ▷ (
+          (Some sizes, None) ↦ Source name (Listed sizes);
+          (None, Some dots)  ↦ Source name (Dotted dots);
+          (Some _, Some _)   ✗
+              Wrong ("series `" ⧺ name ⧺ "` gives both `values` and `points`; give one");
+          _                  ✗ Wrong ("series `" ⧺ name ⧺ "` gives neither `values` nor `points`")))
+
+size_in : Json → Maybe F64 ✗ Wrong
+  Null   ↦ None
+  other  ↦ Some (number_in other)
+
+dot_in : Json → Place × Maybe F64 ✗ Wrong
+  Arr [x, y]  ↦ (place_in x, size_in y)
+  _           ✗ Wrong "a point needs an x and a y"
+
+built : Chart × List Source → Chart
+  chart, sources ↦ (is_named ▷ (True ↦ by_name chart sources; False ↦ by_number chart sources)) {
+      has_legend = #sources > 1 ∨ any sources (source ↦ source.name ≠ "")}
+      where is_named = chart.names ≠ None
+                ∨ any sources (source ↦ source.data ▷ (
+                    Listed _    ↦ True;
+                    Dotted dots ↦ any dots ((place, _) ↦ place ▷ (Named _ ↦ True; _ ↦ False))))
+
+titled : Source × ℤ → Text
+  source, n ↦ source.name ▷ ("" ↦ "Series " ⧺ decimal (n + 1); name ↦ name)
+
+in_order : List (F64 × Maybe F64) → List (F64 × Maybe F64)
+  points ↦ sorted_by points ((a, _), (b, _) ↦ a ≤ b)
+
+by_number : Chart × List Source → Chart
+  chart, sources ↦ chart {
+      series,
+      xs =
+          distinct (sorted_by (flat_map series (one ↦ map one.points ((x, _) ↦ x))) (a, b ↦ a ≤ b))}
+      where series = map (numbered sources) (n, source ↦ Series (titled source n) (source.data ▷ (
+                Listed _    ↦ [];
+                Dotted dots ↦ in_order (flat_map dots ((place, size) ↦ place ▷ (
+                    Numbered x ↦ [(x, size)];
+                    Named _    ↦ []))))))
+
+distinct : List F64 → List F64
+  a ∷ b ∷ rest  ↦ equal a b ▷ (True ↦ distinct (b ∷ rest); False ↦ a ∷ distinct (b ∷ rest))
+  few           ↦ few
+
+by_name : Chart × List Source → Chart
+  chart, sources ↦ fold (numbered sources) (roster, []) ((known, done), (n, source) ↦
+          placed known source.data ▷ ((next, points) ↦
+          (next, Series (titled source n) (in_order points) ∷ done)))
+      ▷ ((known, done) ↦ chart {
+          names = Some (reverse known.names),
+          xs = map (range 0 (known.count - 1)) float,
+          series = reverse done})
+      where listed = chart.names ▷ (Some names ↦ names; None ↦ []),
+            most   = largest (flat_map sources (source ↦ source.data ▷ (
+                    Listed sizes ↦ [#sizes];
+                    _            ↦ [])))
+                ▷ (Some n ↦ n; None ↦ 0),
+            roster =
+                fold (listed ⧺ map (range (#listed + 1) most) decimal) (Roster [] 0 empty) enlisted
+
+enlisted : Roster × Text → Roster
+  roster, name ↦ Roster (name ∷ roster.names) (roster.count + 1) (has roster.found name ▷ (
+      True  ↦ roster.found;
+      False ↦ put roster.found name roster.count))
+
+placed : Roster × Given → Roster × List (F64 × Maybe F64)
+  roster, Listed sizes  ↦ (roster, map (numbered sizes) (n, size ↦ (float n, size)))
+  roster, Dotted dots   ↦ fold dots (roster, []) ((known, done), (place, size) ↦
+          name_of place ▷ (name ↦ find known.found name ▷ (
+              Some n ↦ (known, (float n, size) ∷ done);
+              None   ↦ (enlisted known name, (float known.count, size) ∷ done))))
+      ▷ ((known, done) ↦ (known, reverse done))
+
+name_of : Place → Text
+  Named name  ↦ name
+  Numbered x  ↦ exact x
+
+bounded : Chart → Chart ✗ Wrong
+  chart  ↦ chart   when chart.is_shared ∨ ¬ chart.is_stacked ∨ all_finite (tracks chart [])
+  _      ✗ Wrong "stacked values exceed the finite chart range"
+
+all_finite : List Track → Bool
+  all ↦ ¬ any all (track ↦ any track ((_, extent) ↦ extent ▷ (
+      Some (low, high) ↦ ¬ is_finite low ∨ ¬ is_finite high;
+      None             ↦ False)))
+
+stacks : Chart → Bool
+  chart ↦ chart.is_stacked ∨ chart.is_shared
+
+has_values : Chart → Bool
+  chart ↦ any chart.series (one ↦ any one.points ((_, size) ↦ size ▷ (Some _ ↦ True; None ↦ False)))
+
+tracks : Chart × List ℤ → List Track
+  chart, hidden ↦ stacks chart ▷ (
+      False ↦ map shown (one ↦ one ▷ (
+          None     ↦ [];
+          Some own ↦ map own.points ((x, size) ↦ (
+              x,
+              size ▷ (Some top ↦ Some (0.0, top); None ↦ None)))));
+      True  ↦ fold columns (map chart.xs (_ ↦ (0.0, 0.0)), []) ((bases, done), one ↦ one ▷ (
+              None       ↦ (bases, [] ∷ done);
+              Some sizes ↦ stacked sizes bases totals chart.is_shared ▷ ((next, extents) ↦
+                  (next, zip chart.xs extents ∷ done))))
+          ▷ ((_, done) ↦ reverse done))
+      where shown   = map (numbered chart.series) (n, own ↦ any hidden (one ↦ one = n) ▷ (
+                True  ↦ None;
+                False ↦ Some own)),
+            columns = map shown (one ↦ one ▷ (
+                Some own ↦ Some (aligned own.points chart.xs);
+                None     ↦ None)),
+            totals  = fold columns (map chart.xs (_ ↦ 0.0)) (sums, one ↦ one ▷ (
+                None       ↦ sums;
+                Some sizes ↦ map (zip sums sizes) (sum, size ↦ size ▷ (
+                    Some amount ↦ sum + magnitude amount;
+                    None        ↦ sum))))
+
+aligned : List (F64 × Maybe F64) × List F64 → List (Maybe F64)
+  _, []             ↦ []
+  points, x ∷ rest  ↦ taken points x None ▷ ((left, size) ↦ size ∷ aligned left rest)
+
+taken : List (F64 × Maybe F64) × F64 × Maybe F64 → List (F64 × Maybe F64) × Maybe F64
+  (at, size) ∷ rest, x, _  ↦ taken rest x size   when at ≤ x
+  points, _, size          ↦ (points, size)
+
+stacked : List (Maybe F64) × List (F64 × F64) × List F64 × Bool
+    → List (F64 × F64) × List (Maybe (F64 × F64))
+  size ∷ sizes, (up, down) ∷ bases, total ∷ totals, is_shared  ↦
+      stacked sizes bases totals is_shared ▷ ((next, extents) ↦ size ▷ (
+          None        ↦ ((up, down) ∷ next, None ∷ extents);
+          Some amount ↦
+              (is_shared ∧ total > 0.0 ▷ (True ↦ amount / total * 100.0; False ↦ amount)) ▷ (by ↦
+                  by ≥ 0.0 ▷ (
+                      True  ↦ ((up + by, down) ∷ next, Some (up, up + by) ∷ extents);
+                      False ↦ ((up, down + by) ∷ next, Some (down, down + by) ∷ extents)))))
+  _, _, _, _  ↦ ([], [])
+
+y_axis : Chart × List Track → Axis
+  chart, all  ↦ chart.y   when ¬ chart.is_shared
+  chart, all  ↦ chart.y {
+      least = Some (or chart.y.least (sinks ▷ (True ↦ -100.0; False ↦ 0.0))),
+      most = Some (or chart.y.most (rises ∨ ¬ sinks ▷ (True ↦ 100.0; False ↦ 0.0))),
+      unit = Some "%"}
+      where ends  = flat_map all (track ↦ flat_map track ((_, extent) ↦ extent ▷ (
+                Some (_, end) ↦ [end];
+                None          ↦ []))),
+            sinks = any ends (end ↦ end < 0.0),
+            rises = any ends (end ↦ end > 0.0)
+
+is_set : ∀ A. Maybe A → Bool
+  Some _  ↦ True
+  None    ↦ False
+
+or : ∀ A. Maybe A × A → A
+  Some found, _  ↦ found
+  None, usual    ↦ usual
+
+y_ticks : Chart × List Track × Domain × Axis → Ticks
+  chart, all, view, axis ↦ nice_ticks (domain (or axis.least (data.low)) (or axis.most (data.high)))
+      5 (is_set axis.least) (is_set axis.most)
+      where is_based = stacks chart ∨ chart.kind = Barred ∨ chart.kind = Filled,
+            sizes    = flat_map all (track ↦ flat_map track ((x, extent) ↦ extent ▷ (
+                Some (base, top) ↦ contains view x ▷ (
+                    True  ↦ is_based ▷ (True ↦ [top, base]; False ↦ [top]);
+                    False ↦ []);
+                None             ↦ []))),
+            data     = domain_of (is_based ▷ (True ↦ 0.0 ∷ sizes; False ↦ sizes)) ▷ (
+                Some found ↦ found;
+                None       ↦ domain 0.0 1.0)
+
+band : Chart → F64
+  chart  ↦ 1.0   when chart.names ≠ None
+  chart  ↦ fold (zip chart.xs (chart.xs ▷ (_ ∷ rest ↦ rest; [] ↦ []))) infinity (least, (a, b) ↦
+          minimum least (b - a))
+      ▷ (
+          gap ↦ gap when is_finite gap;
+          _   ↦ domain_of chart.xs ▷ (Some d ↦ span_of d * 0.1; None ↦ 1.0))
+
+x_domain : Chart → Domain
+  chart ↦ domain_of chart.xs ▷ (
+      None   ↦ domain 0.0 1.0;
+      Some d ↦ chart.kind = Barred ∨ #chart.xs < 2 ▷ (
+          False ↦ d;
+          True  ↦ ends chart.xs ▷ ((low, high) ↦
+              domain (low - band chart / 2.0) (high + band chart / 2.0))))
+
+ends : List F64 → F64 × F64
+  xs ↦ (xs ▷ (first ∷ _ ↦ first; [] ↦ 0.0), fold xs 0.0 (_, x ↦ x))
+
+resolved : Chart × Place → Maybe F64
+  chart, place ↦ (chart.names, place) ▷ (
+      (None, Numbered x)       ↦ Some x;
+      (None, Named text)       ↦ read_float (trim text) ▷ (x ↦ Some x; ✗ _ ↦ None);
+      (Some names, Named text) ↦ position names text 0;
+      (Some names, Numbered x) ↦ position names (exact x) 0 ▷ (
+          Some at ↦ Some at;
+          None    ↦ x ≥ 0.0 ∧ x ≤ float (#names) ▷ (True ↦ Some x; False ↦ None)))
+
+position : List Text × Text × ℤ → Maybe F64
+  [], _, _               ↦ None
+  known ∷ rest, name, n  ↦ known = name ▷ (
+      True  ↦ Some (float n);
+      False ↦ position rest name (n + 1))
+
+x_told : Chart × F64 → Text
+  chart, x ↦ chart.names ▷ (
+      Some names ↦ whole_part (floor (x + 0.5))
+          ▷ (Some n ↦ item names n; None ↦ None)
+          ▷ (Some name ↦ name; None ↦ "");
+      None       ↦ exact x)
+
+x_tick : Chart × F64 → Text
+  chart, x ↦ chart.names ▷ (Some _ ↦ x_told chart x; None ↦ told x)
+
+value_at : Series × F64 → Maybe F64
+  one, x ↦ taken one.points x None ▷ ((_, size) ↦ any one.points ((at, _) ↦ equal at x) ▷ (
+      True  ↦ size;
+      False ↦ None))
+
+nearest : Chart × Domain × F64 → Maybe ℤ
+  chart, view, x ↦ fold (numbered chart.xs) None (best, (n, at) ↦ contains view at ▷ (
+          False ↦ best;
+          True  ↦ best ▷ (
+              Some (_, off) ↦ magnitude (at - x) < off ▷ (
+                  True  ↦ Some (n, magnitude (at - x));
+                  False ↦ best);
+              None          ↦ Some (n, magnitude (at - x)))))
+      ▷ (Some (n, _) ↦ Some n; None ↦ None)
+
+at_or_above : List Track × F64 → ℤ × ℤ
+  all, limit ↦ fold all (0, 0) (sums, track ↦ fold track sums ((above, count), (_, extent) ↦
+      extent ▷ (
+          Some (from, until) ↦ (above + (until - from ≥ limit ▷ (True ↦ 1; False ↦ 0)), count + 1);
+          None               ↦ (above, count))))
+
+limit_level : Limit × F64 → F64
+  limit, wanted ↦ equal held low ∨ equal held high ▷ (
+      True  ↦ held;
+      False ↦ maximum low (minimum high (floor ((held - low) / step + 0.5) * step + low)))
+      where low  = minimum limit.least limit.most,
+            high = maximum limit.least limit.most,
+            held = maximum low (minimum high wanted),
+            step = limit.step ▷ (
+                Some size ↦ size > 0.0 ▷ (True ↦ size; False ↦ (high - low) / 100.0);
+                None      ↦ (high - low) / 100.0)
+
+test stacked_tops from "editor-ui src/ui/rich/charts/chart/model.rs, Model::tracks, by hand"
+  (False, [[Some 1.0, None], [Some 2.0, Some 4.0], [Some (-3.0), Some 1.0]])  ↦
+      [[Some 1.0, None], [Some 3.0, Some 4.0], [Some (-3.0), Some 5.0]]
+  (True, [[Some 1.0, None], [Some 3.0, Some 4.0]])                            ↦
+      [[Some 25.0, None], [Some 100.0, Some 100.0]]
+
+stacked_tops : Bool × List (List (Maybe F64)) → List (List (Maybe F64))
+  is_shared, all ↦ map
+      (tracks
+          (built (Chart Filled True is_shared no_axis no_axis [] [] False None [] [])
+              (map all (sizes ↦ Source "" (Listed sizes))))
+          [])
+      (track ↦ map track ((_, extent) ↦ extent ▷ (Some (_, top) ↦ Some top; None ↦ None)))

@@ -1,0 +1,31 @@
+gives straight, curved, apart, nearer
+
+use geometry (Point)
+use std/number/float (maximum, minimum)
+use vector/path (Command)
+
+straight : List Point → List Command
+  first ∷ rest  ↦ Move first ∷ map rest (point ↦ Line point)
+  []            ↦ []
+
+curved : List Point × F64 → List Command
+  first ∷ rest, radius  ↦ Move first ∷ bent (first ∷ rest) radius
+  [], _                 ↦ []
+
+bent : List Point × F64 → List Command
+  shrinks points, _ ↦ #points
+  a ∷ b ∷ c ∷ rest, radius  ↦
+      (apart a b, apart b c) ▷ ((before, after) ↦
+      minimum radius (minimum (before * 0.45) (after * 0.45)) ▷ (trim_by ↦ trim_by ≤ 0.5 ▷ (
+          True  ↦ Line b ∷ bent (b ∷ c ∷ rest) radius;
+          False ↦ Line (nearer b a trim_by) ∷ Quad b (nearer b c trim_by)
+              ∷ bent (b ∷ c ∷ rest) radius)))
+  [_, last], _              ↦ [Line last]
+  _, _                      ↦ []
+
+apart : Point × Point → F64
+  (ax, ay), (bx, by) ↦ root ((bx - ax) * (bx - ax) + (by - ay) * (by - ay))
+
+nearer : Point × Point × F64 → Point
+  (ax, ay), (bx, by), by_much ↦ by_much / maximum 1.0e-6 (apart (ax, ay) (bx, by)) ▷ (t ↦
+      (ax + (bx - ax) * t, ay + (by - ay) * t))

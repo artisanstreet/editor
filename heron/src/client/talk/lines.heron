@@ -43,7 +43,7 @@ block : Tones × State × Row → Element Message
   t, state, Row key _ shown ↦ shown ▷ (
       Pictured hash                 ↦ pictured t state.album hash;
       Prompted text pictures origin ↦ prompt t state key text pictures origin;
-      Replied text                  ↦ prose t state.copied key text;
+      Replied text                  ↦ prose t state key text;
       Headed turn title fold        ↦ heading t turn title fold;
       Acted kind words              ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0})
           [icon (picture kind) 16.0 t.muted, counted t words];
@@ -106,8 +106,7 @@ prompt : Tones × State × Text × Text × List Text × Origin → Element Messa
       (sent_from t origin ⧺ headed t state text pictures origin
           ⧺ (text = "" ∧ pictures ≠ [] ▷ (
               True  ↦ [];
-              False ↦
-                  [speech t (column {most_width = Pixels 576.0}) [prose t state.copied key text]])))
+              False ↦ [speech t (column {most_width = Pixels 576.0}) [prose t state key text]])))
       where is_marked = origin.sender ≠ None ∨ origin.is_steer
 
 speech : Tones × Frame × List (Element Message) → Element Message

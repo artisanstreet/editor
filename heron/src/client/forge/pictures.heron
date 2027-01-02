@@ -1,8 +1,9 @@
-gives shot_of, opened, badge_from, picture_key
+gives shot_of, shot_in, opened, badge_from, picture_key, hash_in, thumb_edge, wide_edge
 
 use client/album (Shot, Badge)
 use client/badges/wash (painted)
 use client/forge/link (Link, Linking, asked, fetched)
+use client/forge/sources (content_at)
 use client/theme (Mode)
 use json (text_at)
 use std/format/json (Json)
@@ -13,18 +14,29 @@ use std/format/jpeg as jpeg
 use std/format/picture (Picture, raster)
 use std/format/png as png
 use std/format/webp as webp
+use std/text/text (split_once, without_start)
+
+thumb_edge = 256
+
+wide_edge = 1536
 
 most_pixels = 64 * 1024 * 1024
 
 picture_key : Text × ℤ → Text
-  hash, edge ↦ hash ⧺ "?edge=" ⧺ decimal edge
+  hash, edge ↦ "/blobs/" ⧺ hash ⧺ "?edge=" ⧺ decimal edge
+
+hash_in : Text → Maybe Text
+  key ↦ without_start key "/blobs/" ▷ (
+      Some rest ↦ split_once rest "?" ▷ (Some (hash, _) ↦ Some hash; None ↦ Some rest);
+      None      ↦ None)
 
 shot_of : Link × Text → Task Shot needs Linking
-  link, key ⇒ ⇒ fetched link ("/blobs/" ⧺ key) ▷ (
-      content ↦ unpacked content ▷ (
-          Some found ↦ Got (photo key found) (is_opaque found);
-          None       ↦ Missed);
-      ✗ _     ↦ Missed)
+  link, key ⇒ ⇒ content_at link key ▷ (content ↦ shot_in key content; ✗ why ↦ Missed why)
+
+shot_in : Text × Array Byte → Shot
+  key, content ↦ unpacked content ▷ (
+      Some found ↦ Got (photo key found) (is_opaque found);
+      None       ↦ Missed "Couldn't decode image")
 
 unpacked : Array Byte → Maybe Picture
   content ↦ opened content ▷ (found ↦ Some found; ✗ _ ↦ None)
@@ -62,7 +74,7 @@ badge_from : Link × Text → Task Badge needs Linking
         (text_at place "worktree") (worn found project Light) (worn found project Dark)
 
 mark_of : Link × Text → Task (Maybe Picture) needs Linking
-  link, key ⇒ ⇒ fetched link ("/blobs/" ⧺ key) ▷ (content ↦ unpacked content; ✗ _ ↦ None)
+  link, key ⇒ ⇒ fetched link key ▷ (content ↦ unpacked content; ✗ _ ↦ None)
 
 worn : Maybe Picture × Text × Mode → Maybe Photo
   found, project, mode ↦ found ▷ (
