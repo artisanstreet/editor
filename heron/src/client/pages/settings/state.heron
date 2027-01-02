@@ -1,8 +1,7 @@
-gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, first, opened, step, holds_escape,
-    awaits_folder
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, open_form,
+    holds_escape, awaits_folder
 
 use client/forge/book (Book)
-use client/models/engines (card_of)
 use api/change (Change)
 use client/pages/settings/archive/state as archives
 use client/pages/settings/engines/commands (EngineCommand)
@@ -21,8 +20,9 @@ use api/engine (EngineId)
 use client/pages/settings/requests (Request, Answer)
 use client/pages/settings/writes (Writes, no_writes, write, shown, settled, dismissed)
 use models/rules (Rule, customizations_key)
-use std/data/list (any)
+use std/data/list (any, find_first)
 use std/format/json (Json)
+use text/spacing (trimmed)
 
 SettingsState   = SettingsState {
     place : Place,
@@ -117,17 +117,16 @@ holds_escape : SettingsState × Book → Bool
 
 Form = NoForm ⊎ RuleForm ⊎ PairingForm ⊎ ServerForm ⊎ AccountForm EngineId
 
+shows : SettingsState × Place → Bool
+  state, place ↦ state.place = place ∨ trimmed state.query ≠ ""
+
 open_form : SettingsState × Book → Form
-  state, _     ↦ RuleForm      when state.place = ModelOptions ∧ state.rule ≠ None
-  state, _     ↦ PairingForm   when state.place = Browser ∧ state.browsing.pairing ≠ browser.Shut
-  state, _     ↦ ServerForm    when state.place = Servers ∧ state.servers.editing ≠ None
-  state, book  ↦ state.place ▷ (
-      OfEngine id ↦ card_of book.engines id ▷ (
-          Some card ↦ engine.shows_form state.engines card ▷ (
-              True  ↦ AccountForm id;
-              False ↦ NoForm);
-          None      ↦ NoForm);
-      _           ↦ NoForm)
+  state, _     ↦ RuleForm      when shows state ModelOptions ∧ state.rule ≠ None
+  state, _     ↦ PairingForm   when shows state Browser ∧ state.browsing.pairing ≠ browser.Shut
+  state, _     ↦ ServerForm    when shows state Servers ∧ state.servers.editing ≠ None
+  state, book  ↦ find_first book.engines (card ↦
+          shows state (OfEngine card.engine) ∧ engine.shows_form state.engines card)
+      ▷ (Some card ↦ AccountForm card.engine; None ↦ NoForm)
 
 backed : SettingsState × Book → SettingsState × List SettingsErrand
   state, _     ↦ (state {menu = None}, [])   when state.menu ≠ None

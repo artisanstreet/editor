@@ -14,7 +14,7 @@ use client/pages/settings/kit (
     row_of, stacked, typed)
 use client/pages/settings/places (Place, label, hints, needs_forge, tools)
 use client/pages/settings/searching (Detail, Hit, Row, Body, Section, Source, search, section)
-use client/pages/settings/state (SettingsState, SettingsMessage)
+use client/pages/settings/state (Form, SettingsState, SettingsMessage, open_form)
 use client/pages/settings/threads/view as threads
 use client/pages/settings/memories/view as memories
 use client/pages/settings/engines/view as engines
@@ -56,14 +56,13 @@ view : Tones × State → Element Message
       {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
 
 forms : Tones × State → List (Element Message)
-  t, state ↦ is_away state ▷ (
-      True  ↦ [];
-      False ↦ state.pages.settings.place ▷ (
-          Servers      ↦ servers.server_form t state;
-          ModelOptions ↦ options.rule_form t state;
-          Browser      ↦ browsers.pairing_form t state;
-          OfEngine id  ↦ engines.account_form t state id;
-          _            ↦ []))
+  t, state ↦ (open_form state.pages.settings state.book, is_away state) ▷ (
+      (_, True)               ↦ [];
+      (ServerForm, _)         ↦ servers.server_form t state;
+      (RuleForm, _)           ↦ options.rule_form t state;
+      (PairingForm, _)        ↦ browsers.pairing_form t state;
+      (AccountForm engine, _) ↦ engines.account_form t state engine;
+      (NoForm, _)             ↦ [])
 
 dialog : Tones × State → Element Message
   t, state ↦ (pressing
