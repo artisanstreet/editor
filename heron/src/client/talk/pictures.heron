@@ -1,4 +1,4 @@
-gives attached, pictured
+gives attached, pictured, shown_in
 
 use client/album (Album, Exhibit, Shot, shot_at)
 use client/forge/pictures (picture_key, thumb_edge, wide_edge)

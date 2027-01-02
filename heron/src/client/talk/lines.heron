@@ -8,11 +8,12 @@ use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
 use client/moving (gleaming)
+use client/mentions/marks (in_order)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (bubble, edged, rounded)
 use client/state (State, Message)
 use client/talk/pictures (attached, pictured)
-use client/talk/prose (prose)
+use client/talk/prose (prose, sent_prose)
 use client/talk/requests (Permit, Exchange)
 use client/talk/turns (Row, Block, Fold, Origin)
 use client/talk/bulletins (Ailment, Recovery, diagnosed)
@@ -87,8 +88,10 @@ sent_from : Tones × Origin → List (Element Message)
       _ ↦ [])
 
 headed : Tones × State × Text × List Text × Origin → List (Element Message)
-  t, state, text, pictures, origin ↦
-      (badge t origin, pictures ▷ ([] ↦ []; _ ↦ [attached t state.album text pictures])) ▷ (
+  t, state, text, pictures, origin ↦ (
+          badge t origin,
+          pictures ▷ ([] ↦ []; _ ↦ [attached t state.album text (in_order text pictures)]))
+      ▷ (
           ([], [])       ↦ [];
           ([], pictured) ↦ pictured;
           (badges, more) ↦ [box
@@ -106,7 +109,8 @@ prompt : Tones × State × Text × Text × List Text × Origin → Element Messa
       (sent_from t origin ⧺ headed t state text pictures origin
           ⧺ (text = "" ∧ pictures ≠ [] ▷ (
               True  ↦ [];
-              False ↦ [speech t (column {most_width = Pixels 576.0}) [prose t state key text]])))
+              False ↦ [speech t (column {most_width = Pixels 576.0}) [sent_prose t state key text
+                  pictures]])))
       where is_marked = origin.sender ≠ None ∨ origin.is_steer
 
 speech : Tones × Frame × List (Element Message) → Element Message

@@ -1,6 +1,7 @@
 gives Inline ⊎, inline, coloured, led_by, broken
 
 use client/files/icon (file_icon)
+use client/mentions/dressing (Spot, lit_runs)
 use client/reply (Part)
 use client/shapes (rounded)
 use client/talk/code/hues (Stroke)
@@ -23,8 +24,8 @@ use vector/drawing (Drawing, Inking)
 Inline = Inline {runs : List Run, targets : List (ℤ × ℤ × Target), tints : List (ℤ × ℤ × Text)}
 Said   = Said {run : Run, target : Maybe Target, tint : Maybe Text}
 
-inline : Tones × List Part → Inline
-  t, parts ↦ gathered (said_parts t None parts) 0 (Inline [] [] [])
+inline : Tones × (Text → List Spot) × List Part → Inline
+  t, spots, parts ↦ gathered (said_parts t spots None parts) 0 (Inline [] [] [])
 
 gathered : List Said × ℤ × Inline → Inline
   [], _, found            ↦ found {runs = reverse found.runs}
@@ -42,9 +43,30 @@ led_by : ∀ A M. List (ℤ × ℤ × A) × (A → M) × ℤ → Maybe M
       Some (_, _, value) ↦ Some (said value);
       None               ↦ None)
 
-said_parts : Tones × Maybe Target × List Part → List Said
-  _, _, []                ↦ []
-  t, before, part ∷ rest  ↦ lead t before part ⧺ runs_of t part ⧺ said_parts t part.link rest
+said_parts : Tones × (Text → List Spot) × Maybe Part × List Part → List Said
+  _, _, _, []                    ↦ []
+  t, spots, before, part ∷ rest  ↦ lead t (before ▷ (Some one ↦ one.link; None ↦ None)) part
+      ⧺ lit t part (standing before part rest (spots_of spots part)) 0
+      ⧺ said_parts t spots (Some part) rest
+
+spots_of : (Text → List Spot) × Part → List Spot
+  spots, part ↦ part.code ∨ part.link ≠ None ▷ (True ↦ []; False ↦ spots part.text)
+
+standing : Maybe Part × Part × List Part × List Spot → List Spot
+  before, part, after, spots ↦ keep spots (spot ↦
+      (spot.from > 0 ∨ before = None) ∧ (spot.until < #(bytes part.text) ∨ after = []))
+
+lit : Tones × Part × List Spot × ℤ → List Said
+  t, part, [], 0            ↦ runs_of t part
+  t, part, [], at           ↦ piece_of t part at (#(bytes part.text))
+  t, part, spot ∷ rest, at  ↦ piece_of t part at spot.from
+      ⧺ map (lit_runs spot part.text) (run ↦ Said (run {text = broken run.text}) None None)
+      ⧺ lit t part rest spot.until
+
+piece_of : Tones × Part × ℤ × ℤ → List Said
+  t, part, from, until ↦ from < until ▷ (
+      True  ↦ runs_of t (part {text = text_between (bytes part.text) from until});
+      False ↦ [])
 
 lead : Tones × Maybe Target × Part → List Said
   t, before, part ↦ part.link ▷ (
