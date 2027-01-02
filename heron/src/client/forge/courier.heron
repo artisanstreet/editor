@@ -13,9 +13,14 @@ use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
 use client/talk/outline (markers_from)
+use client/forge/pictures (shot_of, badge_from)
+use client/enclosures (Enclosure)
+use client/forge/parcels (Enclosing, load_of)
 use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
-use client/forge/link (Link, Linking, asked, listening, sent)
+use client/drafts/hoard (Hoarding, hoarded)
+use client/drafts/record (texts_at)
+use client/forge/link (Link, Linking, asked, delivered, listening, sent)
 use json (read)
 use naming (Naming, fresh_id)
 use wire
@@ -53,10 +58,14 @@ Errand = Load
        ⊎ Rest Text
        ⊎ Locate {path : Text, folder : Maybe Text}
        ⊎ Reveal Text
+       ⊎ Develop Text
+       ⊎ Identify Text
+       ⊎ PickAttachments
+       ⊎ Enclose Text Enclosure
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
-ports Couriering = Linking, Turning, Naming, Seeking, now, read_bytes, sleep
+ports Couriering = Linking, Turning, Naming, Seeking, Enclosing, now, read_bytes, sleep
 
 Post M = Post {
     folder : Text,
@@ -225,7 +234,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Skim thread ⇒
     value ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector")
     ! Some (Skimmed thread (markers_from value))
-  desk, Deliver draft submission  ⇒ ⇒ delivered desk.link submission ▷ (
+  desk, Deliver draft submission  ⇒ ⇒ passed_on desk.link desk.folder submission ▷ (
       None        ⇒ answer (Some (Passed draft));
       Some thread ⇒ tell_first desk (Passed draft) (Made thread);
       ✗ why       ⇒ answer (Some (Bounced draft why)))
@@ -259,6 +268,15 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Locate path folder ⇒
     found ← located desk.link path folder
     ! Some found
+  desk, Develop key ⇒
+    shot ← shot_of desk.link key
+    ! Some (Developed key shot)
+  desk, Identify project ⇒
+    badge ← badge_from desk.link project
+    ! Some (Identified project badge)
+  desk, Enclose place one ⇒
+    load ← load_of desk.link desk.folder one
+    ! Some (Enclosed place one.id load)
   desk, Keep config ⇒
     _ ← sent desk.link "PUT" ("/engines/" ⧺ engine_name config.engine ⧺ "/model-config")
         (encoded config shape message_styles)
@@ -273,21 +291,41 @@ amended : Text × Amendment → Text × Text × Json
       Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
       where path = "/threads/" ⧺ thread
 
-delivered : Link × Json → Task (Maybe Text) ✗ Text needs Linking
-  link, submission ⇒ ⇒ parcel_from submission ▷ (
-      Some parcel ↦ delivered_parcel link parcel;
+passed_on : Link × Text × Json → Task (Maybe Text) ✗ Text needs Linking, Hoarding
+  link, folder, submission ⇒ ⇒ parcel_from submission ▷ (
+      Some parcel ↦ handed_in link folder parcel;
       None        ↦ failed "The message this draft was sent with can't be read.")
 
 failed : ∀ A. Text → Task A ✗ Text
   why ⇒ ✗ why
 
-delivered_parcel : Link × Parcel → Task (Maybe Text) ✗ Text needs Linking
-  link, parcel ⇒
+handed_in : Link × Text × Parcel → Task (Maybe Text) ✗ Text needs Linking, Hoarding
+  link, folder, parcel ⇒
     ← parcel.create ▷ (Some create ↦ created link create; None ↦ answer ())
+    ← said link parcel ▷ (✗ why ⇒ said_with_pictures link folder parcel why)
+    ! parcel.create ▷ (Some _ ↦ Some parcel.thread; None ↦ None)
+
+said : Link × Parcel → Task 𝟙 ✗ Text needs Linking
+  link, parcel ⇒
     _ ← sent link "POST"
         ("/threads/" ⧺ parcel.thread ⧺ (parcel.is_queued ▷ (True ↦ "/queue"; False ↦ "/messages")))
         parcel.message
-    ! parcel.create ▷ (Some _ ↦ Some parcel.thread; None ↦ None)
+    ! ()
+
+said_with_pictures : Link × Text × Parcel × Text → Task 𝟙 ✗ Text needs Linking, Hoarding
+  link, folder, parcel, why ⇒
+    count ← supplied link folder (texts_at parcel.message "images") 0
+    ⇒ (count = 0 ▷ (True ↦ failed why; False ↦ said link parcel))
+
+supplied : Link × Text × List Text × ℤ → Task ℤ needs Linking, Hoarding
+  _, _, [], count                   ⇒ ! count
+  link, folder, hash ∷ rest, count  ⇒
+    found ← hoarded folder hash
+    more  ← (found ▷ (Some content ↦ put_back link content; None ↦ answer 0))
+    ⇒ supplied link folder rest (count + more)
+
+put_back : Link × Array Byte → Task ℤ needs Linking
+  link, content ⇒ ⇒ delivered link "/blobs" content ▷ (_ ↦ 1; ✗ _ ↦ 0)
 
 created : Link × Json → Task 𝟙 ✗ Text needs Linking
   link, create ⇒

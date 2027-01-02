@@ -1,0 +1,111 @@
+gives Enclosing, load_of
+
+use client/drafts/hoard (Hoarding, hoard)
+use client/enclosures (Enclosure, Origin, Load)
+use client/forge/files (is_here)
+use client/forge/link (Link, Linking, delivered)
+use client/forge/pictures (opened)
+use json (text_at)
+use std/compress/output (BadPack)
+use std/encoding/percent (to_percent)
+use std/format/gif as gif
+use std/format/orientation (orientation_of)
+use std/format/picture (Picture, raster)
+use std/format/scaling (resized, turned)
+use std/format/webp as webp
+use std/number/integer (larger)
+use std/system/file as disk
+use trouble (reason, pack_reason)
+
+ports Enclosing = Linking, Hoarding, disk.file_facts, read_bytes
+
+largest_body = 32 * 1024 * 1024
+
+longest_edge = 2576
+
+most_pixels = 64 * 1024 * 1024
+
+quality = 85
+
+plainly_small = 2 * 1024 * 1024
+
+load_of : Link × Text × Enclosure → Task Load needs Enclosing
+  link, folder, one ⇒
+      ⇒ (one.is_image ▷ (True ↦ sent_image link folder one.origin; False ↦ sent_file link one)) ▷ (
+          load  ↦ load;
+          ✗ why ↦ Spoilt why)
+
+sent_image : Link × Text × Origin → Task Load ✗ Text needs Enclosing
+  link, folder, origin ⇒
+    content ← contents origin
+    small   = converted content ▷ (✗ why ✗ pack_reason why)
+    ⇒ #small > largest_body ▷ (
+        True  ✗ "This image is too large to send.";
+        False ↦ uploaded link folder small)
+
+uploaded : Link × Text × Array Byte → Task Load ✗ Text needs Linking, Hoarding
+  link, folder, content ⇒
+    told ← delivered link "/blobs" content
+    hash ← (text_at told "hash" ▷ (
+        Some hash ↦ answer hash;
+        None      ✗ "the Forge didn't take the image"))
+    ← hoard folder hash content
+    ! Uploaded hash
+
+contents : Origin → Task (Array Byte) ✗ Text needs read_bytes
+  InHand content  ⇒ ! content
+  AtPath path     ⇒ ⇒ path @ read_bytes ▷ (✗ why ✗ reason why)
+
+sent_file : Link × Enclosure → Task Load ✗ Text needs Enclosing
+  link, Enclosure _ name _ (AtPath path) _ ⇒
+    facts ← path @ disk.file_facts ▷ (✗ why ✗ reason why)
+    ⇒ (is_here link.address, facts.kind = disk.Folder) ▷ (
+        (True, is_folder) ↦ answer (Linked path is_folder);
+        (False, True)     ✗ "Only files can be sent to another computer, not folders.";
+        (False, False)    ↦ copied link name path facts.size)
+  _, _ ⇒ ✗ "This file has no path."
+
+copied : Link × Text × Text × ℤ → Task Load ✗ Text needs Enclosing
+  link, name, path, size ⇒
+    _       ← (size > largest_body ▷ (True ✗ "This file is larger than 32 MB."; False ↦ answer ()))
+    content ← contents (AtPath path)
+    told    ← delivered link ("/uploads?name=" ⧺ to_percent name) content
+    ! text_at told "path" ▷ (
+        Some there ↦ Linked there False;
+        None       ✗ "the Forge didn't take the file")
+
+converted : Array Byte → Array Byte ✗ BadPack
+  content  ↦ content   when is_sendable content
+  content  ↦ starts_as content 0x47 ▷ (
+      True  ↦ gif.decode_all content most_pixels ▷ (all ↦ all.frames ▷ (
+          _ ∷ _ ∷ _ ↦ webp.encode_all all;
+          _         ↦ still content));
+      False ↦ still content)
+
+starts_as : Array Byte × Byte → Bool
+  content, head ↦ #content > 0 ∧ item_at content 0 = head
+
+is_sendable : Array Byte → Bool
+  content ↦ starts_as content 0x52
+      ∧ #content ≤ largest_body
+      ∧ orientation_of content = 1
+      ∧ (webp.size_of content ▷ ((width, height) ↦ larger width height ≤ longest_edge; ✗ _ ↦ False))
+
+still : Array Byte → Array Byte ✗ BadPack
+  content ↦ fitted (turned (opened content) (orientation_of content)) ▷ (picture ↦
+      starts_as content 0xff ▷ (
+          True  ↦ webp.encode_with picture quality;
+          False ↦ webp.encode picture ▷ (exact ↦ #exact ≤ plainly_small ▷ (
+              True  ↦ exact;
+              False ↦ shorter exact (webp.encode_with picture quality)))))
+
+shorter : Array Byte × Array Byte → Array Byte
+  a, b ↦ #a < #b ▷ (True ↦ a; False ↦ b)
+
+fitted : Picture → Picture ✗ BadPack
+  picture ↦
+      raster picture ▷ (r ↦
+      larger r.width r.height ▷ (long ↦ long ≤ longest_edge ▷ (
+          True  ↦ picture;
+          False ↦ resized picture (larger 1 (r.width * longest_edge / long))
+              (larger 1 (r.height * longest_edge / long)))))

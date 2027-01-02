@@ -2,12 +2,14 @@ gives Book ⊎, Page ⊎, News ⊎, Standing ⊎, no_book, book_from, page_from,
     turned_to, is_running, sections, all_sections, is_settled, standing, page_rows, first_position,
     live_text, thought_key, status_key
 
+use client/enclosures (Load)
 use api/change (Change, Envelope, LiveTarget, change_styles)
 use api/listing (PendingItem, ThreadCursor, listing_styles)
 use api/page (ItemsPage, WorkSpan)
 use api/thread (
     Project, Run, StoredItem, Thread, is_live, is_unread, started_by, newest, thread_styles)
 use api/thread as api
+use client/album (Shot, Badge)
 use client/finding (Hit)
 use client/limits (Metered, metered_from)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
@@ -65,6 +67,9 @@ News     = Loaded Book
          ⊎ Matched Text (List Hit)
          ⊎ TurnedDown Text Text
          ⊎ Rested Text
+         ⊎ Developed Text Shot
+         ⊎ Enclosed {place : Text, id : ℤ, load : Load}
+         ⊎ Identified Text Badge
          ⊎ Located Text
          ⊎ Lost {path : Text, why : Text}
 

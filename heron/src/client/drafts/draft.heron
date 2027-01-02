@@ -1,27 +1,35 @@
-gives Home ⊎, Standing ⊎, Contents ⊎, Draft ⊎, draft_from, draft_json, blank_draft, key_of,
-    starting, with_contents, with_home, is_vacant, has_content, has_enclosures, summary, post_of,
-    Post ⊎, without_post, with_post, promoted
+gives Home ⊎, Standing ⊎, SavedFile ⊎, Contents ⊎, no_contents, Draft ⊎, draft_from, draft_json,
+    blank_draft, key_of, starting, with_contents, with_home, is_vacant, has_content, summary,
+    post_of, Post ⊎, without_post, with_post, promoted
 
 use api/thread (Config, config_from, config_json)
 use json (at, count_at, is_true, items_at, text_at, with_member)
-use std/data/list (find_first, last)
+use std/data/list (find_first, flat_map, last)
 use std/format/json (Json)
 use std/text/text (lines, split)
 use text/spacing (trimmed)
 
-Home     = NewThread ⊎ InThread {host : Text, thread : Text}
-Standing = AtHand ⊎ Stashed ⊎ Leaving
-Contents = Contents {text : Text, config : Maybe Config, project : Maybe Text}
-Draft    = Draft {
+Home      = NewThread ⊎ InThread {host : Text, thread : Text}
+Standing  = AtHand ⊎ Stashed ⊎ Leaving
+SavedFile = SavedFile {host : Maybe Text, path : Text, is_folder : Bool}
+Contents  = Contents {
+    text : Text,
+    images : List Text,
+    files : List SavedFile,
+    config : Maybe Config,
+    project : Maybe Text}
+Draft     = Draft {
     id : Text,
     home : Home,
     standing : Standing,
     edited_at : ℤ,
     contents : Contents,
     json : Json}
-Post     = Post {host : Text, submission : Json, is_released : Bool}
+Post      = Post {host : Text, submission : Json, is_released : Bool}
 
 starting = "starting"
+
+no_contents : Contents = Contents "" [] [] None None
 
 key_of : Home → Text
   NewThread          ↦ starting
@@ -51,13 +59,25 @@ home_json : Home → Json
 contents_from : Json → Contents
   body ↦ Contents {
       text = text_at body "text" ▷ (Some text ↦ text; None ↦ ""),
+      images = flat_map (enclosed body "images") (Str hash ↦ [hash]; _ ↦ []),
+      files = flat_map (enclosed body "files") file_from,
       config = at body "config" ▷ (
           Null  ↦ None;
           value ↦ config_from value ▷ (config ↦ Some config; ✗ _ ↦ None)),
       project = text_at body "project"}
 
+file_from : Json → List SavedFile
+  value ↦ text_at value "path" ▷ (
+      Some path ↦ [SavedFile (text_at value "host") path (is_true value "folder")];
+      None      ↦ [])
+
+file_json : SavedFile → Json
+  SavedFile host path is_folder ↦ Obj
+      ((host ▷ (Some id ↦ [("host", Str id)]; None ↦ []))
+          ⧺ [("path", Str path), ("folder", Flag is_folder)])
+
 blank_draft : Text × Home → Draft
-  id, home ↦ Draft id home AtHand 0 (Contents "" None None) (Obj [("body", Obj [])])
+  id, home ↦ Draft id home AtHand 0 no_contents (Obj [("body", Obj [])])
 
 draft_json : Draft → Json
   draft ↦ fold
@@ -72,6 +92,8 @@ body_json : Json × Contents → Json
   body, contents ↦ fold
       [
           ("text", Str contents.text),
+          ("images", Arr (map contents.images Str)),
+          ("files", Arr (map contents.files file_json)),
           ("config", contents.config ▷ (Some config ↦ config_json config; None ↦ Null)),
           ("project", contents.project ▷ (Some project ↦ Str project; None ↦ Null))]
       body (json, (name, value) ↦ with_member json name value)
@@ -85,22 +107,15 @@ with_home : Draft × Home → Draft
 enclosed : Json × Text → List Json
   value, name ↦ items_at value name ▷ (Some all ↦ all; None ↦ [])
 
-has_enclosures : Draft → Bool
-  draft ↦ enclosed body "images" ≠ [] ∨ enclosed body "files" ≠ []
-      where body = at draft.json "body"
-
 has_content : Draft → Bool
   draft ↦ trimmed draft.contents.text ≠ ""
-      ∨ has_enclosures draft
+      ∨ draft.contents.images ≠ []
+      ∨ draft.contents.files ≠ []
       ∨ enclosed (at draft.json "body") "follow_ups" ≠ []
       ∨ enclosed draft.json "lost" ≠ []
 
 is_vacant : Draft → Bool
-  draft ↦ ¬ has_content draft
-      ∧ draft.contents.text = ""
-      ∧ draft.contents.config = None
-      ∧ draft.contents.project = None
-      ∧ post_of draft = None
+  draft ↦ ¬ has_content draft ∧ draft.contents = no_contents ∧ post_of draft = None
 
 summary : Draft → Text
   draft ↦ summary_of (body_json (at draft.json "body") draft.contents)

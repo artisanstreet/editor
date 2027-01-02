@@ -4,7 +4,8 @@ gives icon, whole, archive, arrow_up, chevron_down, chevron_up, chevron_right, a
     brain, bot_id, messages, tool, target_arrow, info_circle, alert_circle, shield_lock,
     player_stop_filled, terminal, check, opencode, antigravity, message_circle, folder_plus,
     arrow_left, x, circle_check, pencil, bell, trash, moon, sun, settings, step_right, refresh,
-    alert_triangle, download, plug_connected, sparkles, starburst, wordmark_stacked, opencode_light
+    alert_triangle, download, plug_connected, sparkles, starburst, wordmark_stacked, opencode_light,
+    file_off
 
 use colour (Colour, in_bytes)
 use element (Element, Content, box)
@@ -69,6 +70,7 @@ use svg "client/svg/wordmark-stacked.svg" as wordmark_stacked
 use svg "client/svg/opencode-light.svg" as opencode_light
 use svg "client/svg/antigravity.svg" as antigravity
 use svg "client/svg/message-circle.svg" as message_circle
+use svg "client/svg/file-off.svg" as file_off
 use svg "client/svg/folder-plus.svg" as folder_plus
 
 icon : ∀ M. Drawing × F64 × Colour → Element M

@@ -1,0 +1,48 @@
+gives saved_images, saved_files, unpacked
+
+use client/drafts/draft (Contents, SavedFile, no_contents)
+use client/enclosures (Enclosure, Load, Origin)
+use std/data/list (flat_map)
+use std/system/path (file_name)
+
+saved_images : List Enclosure → List Text
+  all ↦ flat_map all (one ↦ one.load ▷ (Uploaded hash ↦ [hash]; _ ↦ []))
+
+saved_files : List Enclosure × Text → List SavedFile
+  all, here ↦ flat_map all (one ↦ one.load ▷ (
+      Linked path is_folder         ↦ [SavedFile (Some here) path is_folder];
+      Elsewhere host path is_folder ↦ [SavedFile (Some host) path is_folder];
+      _                             ↦ []))
+
+unpacked : Contents × Text × ℤ → List Enclosure
+  contents, here, id ↦
+      numbered (map contents.images image_from ⧺ map contents.files (file ↦ file_from file here)) id
+
+image_from : Text → Enclosure
+  hash ↦ Enclosure 0 "Pasted image" True (InHand []) (Uploaded hash)
+
+file_from : SavedFile × Text → Enclosure
+  SavedFile host path is_folder, here ↦ host ▷ (
+      None    ↦ near;
+      Some id ↦ id = here ▷ (
+          True  ↦ near;
+          False ↦ Enclosure 0 (file_name path) False (InHand []) (Elsewhere id path is_folder)))
+      where near = Enclosure 0 (file_name path) False (AtPath path) (Linked path is_folder)
+
+numbered : List Enclosure × ℤ → List Enclosure
+  [], _           ↦ []
+  one ∷ rest, id  ↦ one {id} ∷ numbered rest (id + 1)
+
+round : List (Maybe Text) × List Text → List (Maybe Text × Text) × List ℤ × List Text
+  hosts, images ↦ (
+      map (saved_files all "here") (file ↦ (file.host, file.path)),
+      map all (one ↦ one.id),
+      saved_images all)
+      where all = unpacked
+                (no_contents {images, files = map hosts (host ↦ SavedFile host "/a/b" False)})
+                "here" 7
+
+test round from "editor-composer src/composer/controller.rs, restore_body"
+  ([], [])                        ↦ ([], [], [])
+  ([None, Some "there"], ["ab"])  ↦
+      ([(Some "here", "/a/b"), (Some "there", "/a/b")], [7, 8, 9], ["ab"])

@@ -7,19 +7,19 @@ use std/data/map (Map, empty, find, put)
 
 Aim = Aim {position : ℤ, call : ℤ, is_found : Bool}
 
-Chase = Landed ⊎ Waiting ⊎ Further {before : ℤ}
+Chase = Landed ⊎ Coming ⊎ Further {before : ℤ}
 
 chase : Page × Bool × ℤ → Chase
   page, is_reaching, position ↦
       chase_from page.is_loaded is_reaching page.has_more (first_position page) position
 
 chase_from : Bool × Bool × Bool × Maybe ℤ × ℤ → Chase
-  False, _, _, _, _  ↦ Waiting
+  False, _, _, _, _  ↦ Coming
   _, _, False, _, _  ↦ Landed
   _, _, _, None, _   ↦ Landed
   _, is_reaching, _, Some before, position  ↦ before ≤ position ▷ (
       True  ↦ Landed;
-      False ↦ is_reaching ▷ (True ↦ Waiting; False ↦ Further before))
+      False ↦ is_reaching ▷ (True ↦ Coming; False ↦ Further before))
 
 landing : Page × List Row × ℤ → Maybe Text
   page, rows, position ↦ landing_in (map rows (row ↦ (row.key, find places row.key))) position

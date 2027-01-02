@@ -1,13 +1,13 @@
 gives Shelving, ShelfNews ⊎, tended_shelf
 
+use client/drafts/hoard (json_in, shelf_of)
 use client/drafts/draft (Draft)
 use client/drafts/kept (KeepErrand)
-use client/drafts/record (
-    Change, Reading, reading_of, drafts_in, changed, keeper_folder, host_in, no_record)
+use client/drafts/record (Change, Reading, reading_of, drafts_in, changed, host_in, no_record)
 use client/drafts/submission (submission_of)
 use files/lock (Locking, locked, unlocked)
 use files/private (Staging, stored_private)
-use json (at, read, with_member, written)
+use json (at, with_member, written)
 use naming (Naming, fresh_id)
 use places/path (folder_of)
 use std/data/bytes (lossy_text)
@@ -30,19 +30,13 @@ undo_time = 5000
 
 tended_shelf : ∀ M. Text × Mailbox KeepErrand × Mailbox M × (ShelfNews → M) → Task 𝟙 needs Shelving
   folder, errands, news, told ⇒
-    account       ← json_in (folder ⧺ "/account.json")
     hosts         ← json_in (folder ⧺ "/hosts.json")
-    shelf         =
-        Shelf (folder ⧺ "/kept-drafts/" ⧺ keeper_folder account ⧺ "/drafts.json") news told
+    place         ← shelf_of folder
+    shelf         = Shelf (place ⧺ "/drafts.json") news told
     seed          ← fresh_id ()
     (drafts, why) ← opened shelf.path
     ← tell shelf (Unshelved seed (host_in hosts) drafts why)
     ⇒ tended shelf errands []
-
-json_in : Text → Task Json needs read_bytes
-  path ⇒
-    content ← path @ read_bytes ▷ (content ↦ lossy_text content; ✗ _ ↦ "")
-    ! read content ▷ (✗ _ ↦ Null)
 
 tell : ∀ M. Shelf M × ShelfNews → Task 𝟙
   shelf, news ⇒ ⇒ post shelf.news (shelf.told news)

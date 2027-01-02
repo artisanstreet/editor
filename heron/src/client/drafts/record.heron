@@ -1,4 +1,5 @@
-gives Change ⊎, Reading ⊎, reading_of, drafts_in, changed, keeper_folder, host_in, no_record
+gives Change ⊎, Reading ⊎, reading_of, drafts_in, changed, keeper_folder, host_in, no_record,
+    texts_at
 
 use client/drafts/draft (Draft, draft_from)
 use json (at, items_at, read, text_at, with_member, written)
@@ -41,7 +42,13 @@ changed : Json × List Change → Json × List Text
             used   = flat_map after ((_, json) ↦ images_of json),
             unused = keep (unique_by (flat_map gone ((_, json) ↦ images_of json)) (image ↦ image))
                 (image ↦ is_digest image ∧ ¬ any used (other ↦ other = image)),
-            left   = keep (texts_at record "images") (image ↦ ¬ any unused (other ↦ other = image))
+            listed =
+                unique_by (texts_at record "images" ⧺ flat_map changes images_put) (image ↦ image),
+            left   = keep listed (image ↦ ¬ any unused (other ↦ other = image))
+
+images_put : Change → List Text
+  Put _ json  ↦ keep (images_of json) is_digest
+  Drop _      ↦ []
 
 with_change : List (Text × Json) × Change → List (Text × Json)
   drafts, Put id json  ↦ any drafts ((other, _) ↦ other = id) ▷ (

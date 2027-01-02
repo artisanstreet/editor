@@ -4,6 +4,8 @@ use api/thread (Config, Project, Thread)
 use client/composer (composer, fade)
 use client/drawer (drawer)
 use client/forge/book as book
+use client/album (badge_of)
+use client/badges/mark (project_mark)
 use client/icons as icons
 use client/icons (icon)
 use client/overlays (overlays)
@@ -28,7 +30,7 @@ use geometry (Rect, Radii)
 use layout (Length, Sides, Align, Frame, frame)
 use std/data/list (find_first, sorted_by)
 use std/data/map (values)
-use std/number/float (minimum)
+use std/number/float (maximum, minimum)
 use text/paragraph (Flowing)
 use vector/drawing (Inking)
 
@@ -87,7 +89,7 @@ drawn_out : Tones × State × Thread → List (Element Message)
 
 heading : Tones × State × Thread → List (Element Message)
   t, state, thread ↦ [
-          icon icons.folder 16.0 t.muted,
+          project_mark t (badge_of state.album thread.project_id) 16.0,
           spaced 4.0
               (phrase (project_name state thread.project_id) (words.within words.label t.muted)),
           spaced 6.0 (phrase "/" (words.within words.label t.muted)),
@@ -129,7 +131,8 @@ transcript : Tones × State × Thread → Element Message
               most_width = Pixels 768.0,
               shrink = 0.0,
               margin = Sides none (Pixels (-10.0)) none none,
-              padding = Sides (Pixels 24.0) none (Pixels 24.0) (Pixels 191.0)})
+              padding =
+                  Sides (Pixels 24.0) none (Pixels 24.0) (Pixels (ending state.composer_height))})
           (state.book.page ▷ (
               Some found ↦ summoned state found (rows_of thread found state.unfolded state.now)
                   (rows ↦ lines t state rows);
@@ -150,6 +153,9 @@ summoned : State × book.Page × List Row × (List Row → List (Element Message
               False ↦ line));
           None     ↦ drawn rows);
       _                             ↦ drawn rows)
+
+ending : F64 → F64
+  composer_height ↦ maximum 192.0 (composer_height + 40.0) - 1.0
 
 fading : Tones → (Hidden × (F64 × F64) → List Mark)
   t ↦ (hidden, (width, _) ↦ [Through (minimum 1.0 (hidden.above / 32.0)) [Plate

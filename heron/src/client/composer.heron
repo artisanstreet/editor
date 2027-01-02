@@ -1,14 +1,22 @@
 gives composer, fade
 
 use client/asking (Ask, Delivery)
+use client/album (Album, Shot, shot_at)
+use client/buttons (subtle, small)
+use client/enclosures (Enclosure, Load)
+use client/forge/pictures (picture_key)
+use client/talk/shots (thumb_edge, wide_edge)
+use photo (Fit)
 use client/icons as icons
 use client/icons (icon, whole)
+use client/moving (glimmering)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
 use client/models/menu (models_menu, model_trigger)
 use client/projects (projects_menu, project_trigger)
 use client/questions (questions, answer_hint)
-use client/state (State, Place, Menu, Message, draft_here, config_here, is_busy, asked_here)
+use client/state (
+    State, Place, Menu, Message, draft_here, config_here, enclosed_here, is_busy, asked_here)
 use client/theme (Tones, raised, veiled, white, float_shade, picking)
 use client/words as words
 use colour (Colour, in_bytes)
@@ -21,6 +29,7 @@ use layout (Length, Sides, Align, Frame, frame, even)
 use plan (Stop)
 use std/data/list (flat_map)
 use std/data/map (find)
+use std/number/float (magnitude)
 use text/paragraph (Flowing)
 use text/spacing (trimmed)
 use vector/drawing (Drawing, Inking)
@@ -30,8 +39,12 @@ fade : Colour × F64 × F64 → Paint
       (Stop 1.0 (in_bytes (veiled colour low)))
 
 composer : Tones × State → Element Message
-  t, state ↦ box (column {width = full, most_width = Pixels 768.0})
-      (troubled t state ⧺ [composing t state])
+  t, state ↦ (box (column {width = full, most_width = Pixels 768.0})
+      (troubled t state ⧺ [composing t state]))
+      {
+          measured = (_, height ↦ magnitude (height - state.composer_height) < 0.5 ▷ (
+              True  ↦ None;
+              False ↦ Some (Composed height)))}
 
 troubled : Tones × State → List (Element Message)
   t, state ↦ state.trouble ▷ (
@@ -84,29 +97,27 @@ card_marks : Tones × F64 × (F64 × F64) → List Mark
 
 field : Tones × State → Element Message
   t, state ↦ asked_here state ▷ (
-      None     ↦ box
-          (frame {
-              least_height = Pixels 42.0,
-              padding = even 5.0,
-              align = Trailing,
-              gap = Pixels 3.0})
-          [
-              plate t,
-              box
-                  (frame {
-                      width = Pixels 32.0,
-                      height = Pixels 32.0,
-                      align = Centred,
-                      pack = AtMiddle,
-                      shrink = 0.0})
-                  [icon icons.paperclip 16.0 t.muted],
-              entry t state (state.place ▷ (Reading _ ↦ "Reply"; _ ↦ "What should we work on?")),
-              send t (trimmed (draft_here state) ≠ "") (is_busy state),
-              behind (ridge_marks t 11.4)];
+      None     ↦ box (column {width = full})
+          (plate t ∷ tiles t state
+              ⧺ [
+                  writing
+                      (frame {
+                          least_height = Pixels 42.0,
+                          padding = even 5.0,
+                          align = Trailing,
+                          gap = Pixels 3.0})
+                      [
+                          subtle t icons.paperclip True Attaching,
+                          entry t state (state.place ▷ (
+                              Reading _ ↦ "Reply";
+                              _         ↦ "What should we work on?")),
+                          send t (trimmed (draft_here state) ≠ "" ∨ #(enclosed_here state) > 0)
+                              (is_busy state)],
+                  behind (ridge_marks t 11.4)]);
       Some ask ↦ box (column {padding = even 2.0})
           (plate t ∷ questions t state ask
               ⧺ [
-                  box
+                  writing
                       (frame {
                           width = full,
                           least_height = Pixels 38.0,
@@ -115,6 +126,60 @@ field : Tones × State → Element Message
                           padding = Sides (Pixels 2.0) (Pixels 3.0) (Pixels 3.0) (Pixels 3.0)})
                       [entry t state (answer_hint state ask), reply_key t state ask],
                   behind (ridge_marks t 11.4)]))
+
+writing : Frame × List (Element Message) → Element Message
+  place, children ↦ (box place children) {key = Some "writing"}
+
+tiles : Tones × State → List (Element Message)
+  t, state ↦ enclosed_here state ▷ (
+      []  ↦ [];
+      all ↦ [box
+          (frame {
+              width = full,
+              wraps = True,
+              gap = Pixels 8.0,
+              line_gap = Pixels 8.0,
+              padding = even 4.0,
+              align = Centred})
+          (map all (one ↦ tile t state.album one))])
+
+tile : Tones × Album × Enclosure → Element Message
+  t, album, one ↦ box
+      (column {
+          width = Pixels 72.0,
+          height = Pixels 72.0,
+          shrink = 0.0,
+          align = Centred,
+          pack = AtMiddle,
+          gap = Pixels 4.0,
+          padding = even 7.0})
+      (behind (width, height ↦ [Plate (Rect 0.0 0.0 width height) (same 6.4) (Solid t.surface)])
+          ∷ inside t album one
+          ⧺ [
+              behind (ridge_marks t 6.4),
+              box (frame {pinned = Some (Sides Auto (Pixels 4.0) (Pixels 4.0) Auto)}) [
+                  behind (width, height ↦
+                      [Plate (Rect 0.0 0.0 width height) (same 2.4) (Solid t.background)]),
+                  small t icons.x (Removed one.id)]])
+
+inside : Tones × Album × Enclosure → List (Element Message)
+  t, album, one ↦ (one.load, one.is_image) ▷ (
+      (Spoilt _, _)           ↦
+          [pressing (phrase "Failed" (words.within words.caption t.danger)) (SentAgain one.id)];
+      (Uploaded hash, _)      ↦ [pressing
+          (behind (width, height ↦ shot_at album (picture_key hash thumb_edge) ▷ (
+              Some (Got photo _) ↦
+                  [Shown photo (Rect 1.0 1.0 (width - 2.0) (height - 2.0)) Covering 5.4];
+              _                  ↦ [])))
+          (Enlarged (Some (picture_key hash wide_edge)))];
+      (_, True)               ↦ [glimmering 1.0];
+      (Elsewhere _ _ True, _) ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
+      (Linked _ True, False)  ↦ [icon icons.folder 20.0 t.muted, caption t one.name];
+      (_, False)              ↦ [icon icons.file_text 20.0 t.muted, caption t one.name])
+
+caption : Tones × Text → Element Message
+  t, name ↦ box (frame {width = full, pack = AtMiddle}) [phrase name
+      ((words.within words.caption t.text) {flowing = Some Trimmed})]
 
 plate : Tones → Element Message
   t ↦ behind (width, height ↦ [Plate (Rect 0.0 0.0 width height) (same 11.4) (raised t t.card 1.0)])
