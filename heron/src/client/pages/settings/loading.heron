@@ -1,0 +1,7 @@
+gives Load ⊎, arrived
+
+Load A = Waiting ⊎ Arrived A ⊎ Missed Text
+
+arrived : ∀ A. Load (List A) → List A
+  Arrived all  ↦ all
+  _            ↦ []

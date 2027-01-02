@@ -1,0 +1,113 @@
+gives Archive ⊎, ArchiveMessage ⊎, first, latest, step, listed, restored, learnt, shown, left_words
+
+use api/change (Change)
+use api/listing (ThreadCursor, ThreadsPage, listing_styles)
+use api/thread (Thread)
+use client/pages/settings/requests (Request, Answer, Problem)
+use std/data/list (any)
+use std/data/list as lists
+use std/data/map (Map, find, values)
+use std/format/json (Json)
+use std/number/integer (larger)
+use wire
+
+Archive        = Archive {
+    threads : List Thread,
+    next : Maybe ThreadCursor,
+    is_loading : Bool,
+    trouble : Maybe Problem,
+    restoring : List Text,
+    refused : Maybe Problem}
+ArchiveMessage = Newest ⊎ Older ⊎ Restore Text
+
+first : Archive = Archive [] None False None [] None
+
+latest : Archive → Archive × List Request
+  archive ↦ archive.is_loading ▷ (
+      True  ↦ (archive, []);
+      False ↦ (archive {is_loading = True}, [ListArchive None]))
+
+step : Archive × ArchiveMessage → Archive × List Request
+  archive, Newest          ↦ latest archive
+  archive, Older           ↦ (archive.next, archive.is_loading) ▷ (
+      (Some next, False) ↦ (archive {is_loading = True}, [ListArchive (Some next)]);
+      _                  ↦ (archive, []))
+  archive, Restore thread  ↦ any archive.restoring (one ↦ one = thread) ▷ (
+      True  ↦ (archive, []);
+      False ↦
+          (archive {restoring = thread ∷ archive.restoring, refused = None}, [Unarchive thread]))
+
+listed : Archive × Maybe ThreadCursor × Answer → Archive
+  archive, before, Given value  ↦ page_from value ▷ (
+      Some page ↦ archive {
+          threads = (before ▷ (Some _ ↦ archive.threads; None ↦ [])) ⧺ page.threads,
+          next = page.next,
+          is_loading = False,
+          trouble = None};
+      None      ↦ missed archive "The answer from Forge couldn't be read.")
+  archive, _, Denied why        ↦ missed archive why
+
+missed : Archive × Text → Archive
+  archive, why ↦
+      archive {is_loading = False, trouble = Some (Problem "Couldn't load threads." (Some why))}
+
+page_from : Json → Maybe ThreadsPage
+  value ↦ decoded value shape listing_styles ▷ (page ↦ Some page; ✗ _ ↦ None)
+
+restored : Archive × Text × Answer → Archive
+  archive, thread, answer ↦ archive {
+      restoring = keep archive.restoring (one ↦ one ≠ thread),
+      refused = answer ▷ (
+          Given _    ↦ archive.refused;
+          Denied why ↦ Some (Problem "Couldn't restore the thread." (Some why)))}
+
+learnt : Archive × Change → Archive
+  archive, ThreadRemoved thread  ↦ archive {threads = keep archive.threads (one ↦ one.id ≠ thread)}
+  archive, _                     ↦ archive
+
+shown : Archive × Map Text Thread → List Thread
+  archive, known ↦ lists.sorted_by
+      (keep
+          (values known
+              ⧺ keep archive.threads (one ↦ find known one.id ▷ (Some _ ↦ False; None ↦ True)))
+          is_listed)
+      comes_first
+
+comes_first : Thread × Thread → Bool
+  a, b ↦ a.activity_seq > b.activity_seq ∨ a.activity_seq = b.activity_seq ∧ a.id ≥ b.id
+
+is_listed : Thread → Bool
+  thread ↦ thread.is_archived ∧ thread.parent_thread_id = None
+
+minute = 60000
+
+hour = 60 * minute
+
+day = 24 * hour
+
+left_words : Maybe ℤ × ℤ → Text
+  None, _         ↦ "Kept indefinitely"
+  Some days, age  ↦ "Deleting in " ⧺ span (days * day - larger age 0)
+
+span : ℤ → Text
+  given_left ↦ left ≥ day ▷ (
+      True  ↦ counted (left / day) "day";
+      False ↦ left ≥ hour ▷ (
+          True  ↦ counted (left / hour) "hour";
+          False ↦ counted (left / minute) "minute"))
+      where left = larger given_left minute
+
+counted : ℤ × Text → Text
+  1, unit  ↦ "1 " ⧺ unit
+  n, unit  ↦ decimal n ⧺ " " ⧺ unit ⧺ "s"
+
+after_a_month : ℤ → Text
+  age ↦ left_words (Some 30) age
+
+test after_a_month from "editor-settings src/settings/archive_view.rs"
+  0             ↦ "Deleting in 30 days"
+  29 * day      ↦ "Deleting in 1 day"
+  29 * day + 1  ↦ "Deleting in 23 hours"
+  30 * day - 1  ↦ "Deleting in 1 minute"
+  40 * day      ↦ "Deleting in 1 minute"
+  -5            ↦ "Deleting in 30 days"

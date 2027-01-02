@@ -1,0 +1,341 @@
+gives Accounting, Desk ⊎, ran
+
+use client/owner (Owner, owner_in)
+use client/pages/settings/account/calling (Calling, Reply, Session, asked, got, posted)
+use client/pages/settings/account/change (Change, Wrong, route)
+use client/pages/settings/account/file (account_in, account_kept, saved_in)
+use client/pages/settings/account/handoff (
+    Arrival, Handoff, arrival, done_page, fell_text, handoff_from, start_page, browser_page,
+    browser_code)
+use client/pages/settings/account/state (
+    AccountErrand, AccountMessage, Approval, Call, Challenge, Factor, Key, Opening, Outcome,
+    Provider, Seen, Synced, Ticket, Wait, provider_name)
+use client/pages/settings/account/vault (
+    Vault, kept_token, service_in, token_forgotten, token_saved, vault_account)
+use client/pages/settings/account/wire (
+    Details, clock_in, country_in, deletion_in, enrollment_in, methods_in, passkeys_in, phone_in,
+    profile_in, quota_in, sessions_in)
+use client/pages/settings/servers/returning (Returning, head_of, open_door, target_in)
+use files/members (Keeping)
+use json (at, is_true, text_at, with_member)
+use std/data/bytes (lossy_text)
+use std/encoding/base64 (to_base64_url)
+use std/format/json (Json)
+use std/hash/sha256 (digest)
+use std/protocol/http (Pool, connection_pool)
+use std/system/entropy
+use std/system/environment (environment, variable)
+use std/system/process (Ended, Output, command, output_of)
+use std/system/tcp (listening_place)
+use std/text/text (from_characters, characters)
+use std/data/list (take)
+use text/spacing (trimmed)
+
+ports Accounting = Calling, Vault, Keeping, Returning, entropy, environment, sleep, now, read_bytes
+
+Desk = Desk {
+    folder : Text,
+    tell : AccountMessage → Task 𝟙,
+    visit : Text → Task 𝟙,
+    own : Owner → Task 𝟙}
+
+ran : Desk × AccountErrand → Task 𝟙 needs Accounting
+  desk, Restore        ⇒ ⇒ restored desk
+  desk, Unlock server  ⇒
+    service ← own_service ()
+    found   ← kept_token service (vault_account desk.folder server) ▷ (
+        token ↦ Unlocked token;
+        ✗ why ↦ StillLocked why)
+    ⇒ desk.tell found
+  desk, Sync key turn wait next ⇒
+    ← wait @ sleep
+    outcome ← current key ▷ (✗ wrong ↦ Unsynced wrong)
+    ⇒ desk.tell (SyncedAs turn next outcome)
+  desk, Manage key change turn ⇒
+    outcome ← changed key change ▷ (✗ wrong ↦ Undone wrong)
+    ⇒ desk.tell (Managed turn change outcome)
+  _, LeaveHere key ⇒
+    pool ← connection_pool 1
+    ← posted pool (session_of key) "/v1/sessions/current/revoke" (Obj []) ▷ (_ ↦ (); ✗ _ ↦ ())
+    ! ()
+  desk, LeaveEverywhere key turn ⇒
+    pool  ← connection_pool 1
+    wrong ← posted pool (session_of key) "/v1/sessions/revoke-all" (Obj []) ▷ (
+        _       ↦ None;
+        ✗ wrong ↦ Some wrong)
+    ⇒ desk.tell (LeftAll turn wrong)
+  desk, Vacate server ⇒
+    service ← own_service ()
+    trouble ← token_forgotten service (vault_account desk.folder server) ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why)
+    ⇒ trouble ▷ (
+        None     ↦ answer ();
+        Some why ↦ desk.tell (Unkept "Couldn't remove the saved sign-in on this device." why))
+  desk, NameComputer key id name          ⇒ ⇒ reshaping desk key ("/v1/machines/" ⧺ id ⧺ "/rename")
+      (Obj [("label", Str name)]) "Couldn't rename this computer."
+  desk, DropComputer key id               ⇒ ⇒ reshaping desk key ("/v1/machines/" ⧺ id ⧺ "/revoke")
+      (Obj []) "Couldn't remove this Forge from your account."
+  desk, Jot headline members              ⇒ ⇒ jotted desk headline members
+  desk, AskLink server email device turn  ⇒
+    pool ← connection_pool 1
+    made ← posted pool (Session server "") "/v1/auth/magic/request"
+            (Obj [("email", Str email), ("deviceName", Str device)])
+        ▷ (
+            reply   ↦ LinkMade turn (ticket_in reply.value email) None;
+            ✗ wrong ↦ LinkMade turn None (Some wrong))
+    ⇒ desk.tell made
+  desk, PollLink server ticket turn ⇒
+    ← 3000 @ sleep
+    pool ← connection_pool 1
+    seen ← posted pool (Session server "") "/v1/auth/magic/status" (ticket_json ticket []) ▷ (
+        reply   ↦ seen_in reply.value ticket;
+        ✗ wrong ↦ Unseen wrong)
+    ⇒ desk.tell (LinkSeen turn seen)
+  desk, PollPhone server ticket turn wait ⇒
+    ← wait @ sleep
+    pool ← connection_pool 1
+    call ← posted pool (Session server "") "/v1/auth/phone"
+            (Obj [("id", Str ticket.id), ("secret", Str ticket.secret)])
+        ▷ (
+            reply   ↦ call_in reply.value;
+            ✗ wrong ↦ Coming (wrong ▷ (Refused "gone" _ ↦ Lapsed; _ ↦ Unreachable)))
+    ⇒ desk.tell (PhoneSeen turn call)
+  desk, Finalize server ticket factor turn ⇒
+    opening ← opened (Session server "") "/v1/auth/magic/finalize"
+        (ticket_json ticket (factor_members factor))
+    ⇒ desk.tell (Finalized turn opening)
+  desk, StartBrowser turn ⇒
+    secret    ← 32 @ entropy
+    verifier  = to_base64_url secret
+    challenge = to_base64_url (digest (bytes verifier))
+    ← desk.tell (BrowserCoded turn (browser_code challenge) verifier)
+    ⇒ desk.visit (browser_page challenge)
+  desk, PollBrowser server verifier turn ⇒
+    ← 2000 @ sleep
+    pool ← connection_pool 1
+    seen ← posted pool (Session server "") "/v1/auth/remote/redeem"
+            (Obj [("verifier", Str verifier)])
+        ▷ (reply ↦ redeemed reply; ✗ wrong ↦ Some (Unopened wrong))
+    ⇒ desk.tell (BrowserSeen turn seen)
+  desk, StartProvider server provider turn ⇒
+    work ← start (provided desk server provider turn)
+    done ← ended_within work (10 * 60 * 1000)
+    ⇒ done ▷ (True ↦ answer (); False ↦ lapsed desk work provider turn)
+  desk, StoreToken server token turn ⇒
+    service ← own_service ()
+    trouble ← token_saved service (vault_account desk.folder server) token ▷ (
+        _     ↦ None;
+        ✗ why ↦ Some why)
+    ⇒ desk.tell (Stored turn token trouble)
+
+reshaping : Desk × Key × Text × Json × Text → Task 𝟙 needs Accounting
+  desk, key, path, body, headline ⇒
+    pool  ← connection_pool 1
+    wrong ← posted pool (session_of key) path body ▷ (_ ↦ None; ✗ wrong ↦ Some wrong)
+    ⇒ desk.tell (Reshaped headline key.token wrong)
+
+session_of : Key → Session
+  key ↦ Session key.server key.token
+
+own_service : 𝟙 → Task Text needs environment
+  () ⇒
+    known ← () @ environment
+    ! service_in known
+
+restored : Desk → Task 𝟙 needs Accounting
+  desk ⇒
+    known  ← () @ environment
+    device ← device_name known
+    found  ← account_in desk.folder ▷ (
+        file  ↦ Remembered (saved_in file (variable known "AST_CORE_BASE_URL")) device;
+        ✗ why ↦ Unrestored why)
+    ⇒ desk.tell found
+
+device_name : List (Text × Text) → Task Text needs Vault
+  known ⇒ ⇒ named_in known ["COMPUTERNAME", "HOSTNAME"] ▷ (
+      Some name ↦ answer name;
+      None      ↦ own_device ())
+
+named_in : List (Text × Text) × List Text → Maybe Text
+  _, []              ↦ None
+  known, key ∷ rest  ↦ variable known key ▷ (
+      Some name ↦ trimmed name = "" ▷ (True ↦ named_in known rest; False ↦ Some (trimmed name));
+      None      ↦ named_in known rest)
+
+own_device : 𝟙 → Task Text needs Vault
+  () ⇒
+    found ← output_of (command ["/usr/sbin/scutil", "--get", "ComputerName"]) (bytes "") ▷ (
+        Output _ said _ ↦ trimmed (lossy_text said);
+        ✗ _             ↦ "")
+    ! found ▷ ("" ↦ "Artisan Editor"; name ↦ name)
+
+jotted : Desk × Text × List (Text × Json) → Task 𝟙 needs Accounting
+  desk, headline, members ⇒ ⇒ account_kept desk.folder members ▷ (
+      file  ⇒ desk.own (owner_in file);
+      ✗ why ⇒ desk.tell (Unkept headline why))
+
+current : Key → Task Synced ✗ Wrong needs Accounting
+  key ⇒
+    pool    ← connection_pool 1
+    session = session_of key
+    me      ← got pool session "/v1/me"
+    details ← got pool session "/v1/account/profile" ▷ (✗ _ ↦ Null)
+    signed  ← got pool session "/v1/sessions" ▷ (✗ _ ↦ Null)
+    quota   ← got pool session "/v1/relay/quota" ▷ (found ↦ quota_in found; ✗ _ ↦ None)
+    written = with_member (with_member me "username" (at details "username")) "country"
+        (country_in signed ▷ (Some country ↦ Str country; None ↦ Null))
+    ! profile_in written ▷ (Some profile ↦ Current profile written quota; None ✗ incomplete)
+
+incomplete = Unreadable "The account service left something out of its answer."
+
+changed : Key × Change → Task Outcome ✗ Wrong needs Accounting
+  key, Reload ⇒
+    found ← details_of (session_of key)
+    ! Loaded found
+  key, change ⇒
+    pool         ← connection_pool 1
+    (path, body) = route change
+    reply        ← posted pool (session_of key) path body
+    ! change = Enroll ▷ (
+        False ↦ Done;
+        True  ↦ enrollment_in reply.value ▷ (
+            Some enrollment ↦ Enrolling enrollment;
+            None            ✗ incomplete))
+
+details_of : Session → Task Details ✗ Wrong needs Accounting
+  session ⇒
+    pool     ← connection_pool 1
+    zone     ← "/etc/localtime" @ read_bytes ▷ (found ↦ Some found; ✗ _ ↦ None)
+    at       ← () @ now
+    clock    = clock_in zone
+    profile  ← got pool session "/v1/account/profile"
+    ways     ← got pool session "/v1/account/sign-in-methods"
+    keys     ← keys_of pool session
+    signed   ← got pool session "/v1/sessions"
+    deletion ← got pool session "/v1/account/deletion"
+    ! (methods_in clock ways, sessions_in clock at signed, deletion_in clock deletion) ▷ (
+        (Some methods, Some sessions, Some deletion) ↦ Details {
+            phone = phone_in profile,
+            methods,
+            has_legacy_email = is_true ways "legacy_email",
+            passkeys = keys ▷ (Some found ↦ passkeys_in clock found; None ↦ None),
+            sessions,
+            deletion};
+        _ ✗ incomplete)
+
+keys_of : Pool × Session → Task (Maybe Json) ✗ Wrong needs Accounting
+  pool, session ⇒ ⇒ got pool session "/v1/account/passkeys" ▷ (
+      found                   ⇒ answer (Some found);
+      ✗ Unexpected 404        ⇒ answer None;
+      ✗ Refused "not_found" _ ⇒ answer None;
+      ✗ wrong                 ✗ wrong)
+
+ticket_in : Json × Text → Maybe Ticket
+  value, email ↦ (text_at value "request_id", text_at value "request_secret") ▷ (
+      (Some id, Some secret) ↦ Some (Ticket id secret email);
+      _                      ↦ None)
+
+ticket_json : Ticket × List (Text × Json) → Json
+  ticket, more ↦ Obj ([("requestId", Str ticket.id), ("requestSecret", Str ticket.secret)] ⧺ more)
+
+factor_members : Maybe Factor → List (Text × Json)
+  None                      ↦ []
+  Some (TotpCode code)      ↦ [("totpCode", Str code)]
+  Some (RecoveryCode code)  ↦ [("recoveryCode", Str code)]
+  Some (PhoneApproval id)   ↦ [("phoneApproval", Str id)]
+
+seen_in : Json × Ticket → Seen
+  value, ticket ↦ text_at value "status" ▷ (
+      Some "pending"        ↦ Waiting;
+      Some "email_approved" ↦ Accepted
+          (Approval
+              (ticket {email = text_at value "email" ▷ (Some email ↦ email; None ↦ ticket.email)})
+              ((is_true value "totp_required", is_true value "phone") ▷ (
+                  (False, _)    ↦ Unchallenged;
+                  (True, False) ↦ Authenticator;
+                  (True, True)  ↦ OnPhone Asking)));
+      Some "completed"      ↦ Over;
+      Some "expired"        ↦ Over;
+      _                     ↦ Unseen incomplete)
+
+call_in : Json → Call
+  value ↦ at value "active" ▷ (active ↦ (text_at active "state", text_at active "id") ▷ (
+      (Some "approved", Some id) ↦ Allowed id;
+      (Some "pending", Some id)  ↦ Coming
+          (Showing {
+              label = text_at active "label" ▷ (Some label ↦ label; None ↦ "your phone"),
+              code = from_characters (take (characters id) 12),
+              has_totp = is_true active "totp_enabled"});
+      (Some "declined", _)       ↦ Coming Declined;
+      (Some _, _)                ↦ Coming Lapsed;
+      _                          ↦ Coming Unreachable))
+
+opened : Session × Text × Json → Task Opening needs Accounting
+  session, path, body ⇒
+    pool ← connection_pool 1
+    ⇒ posted pool session path body ▷ (reply ↦ opening_in reply; ✗ wrong ↦ Unopened wrong)
+
+opening_in : Reply → Opening
+  reply ↦ reply.opened ▷ (
+      Some token ↦ Opened token;
+      None       ↦ Unopened (Unreadable "The account service opened no session."))
+
+redeemed : Reply → Maybe Opening
+  reply ↦ text_at reply.value "outcome" ▷ (
+      Some "pending"   ↦ None;
+      Some "signed_in" ↦ Some (opening_in reply);
+      _                ↦ Some (Unopened incomplete))
+
+lapsed : Desk × Running 𝟙 × Provider × ℤ → Task 𝟙
+  desk, work, provider, turn ⇒
+    ← stop work
+    ⇒ desk.tell (ProviderFailed turn (fell_text provider "unfinished"))
+
+provided : Desk × Text × Provider × ℤ → Task 𝟙 needs Accounting
+  desk, server, provider, turn ⇒
+      ⇒ handed_over desk server provider turn ▷ (✗ why ⇒ desk.tell (ProviderFailed turn why))
+
+handed_over : Desk × Text × Provider × ℤ → Task 𝟙 ✗ Text needs Accounting
+  desk, server, provider, turn ⇒
+    verifier ← 32 @ entropy
+    state    ← 32 @ entropy
+    handoff  = handoff_from verifier state
+    door     ← open_door [0] ▷ (✗ _ ✗ unstarted provider)
+    place    ← door @ listening_place
+    port     = place ▷ (Some found ↦ found.port; None ✗ unstarted provider)
+    ← desk.visit (start_page handoff provider port)
+    came     ← landed door handoff.state
+    ⇒ came ▷ (
+        Code code ↦ collected desk server turn code handoff.verifier;
+        Fell slug ↦ desk.tell (ProviderFailed turn (fell_text provider slug));
+        Elsewhere ↦ desk.tell
+            (ProviderFailed turn
+                ("Couldn't receive the " ⧺ provider_name provider
+                    ⧺ " sign-in from your browser. Press the button to try again.")))
+
+collected : Desk × Text × ℤ × Text × Text → Task 𝟙 needs Accounting
+  desk, server, turn, code, verifier ⇒
+    opening ← opened (Session server "") "/v1/auth/desktop/redeem"
+        (Obj [("code", Str code), ("verifier", Str verifier)])
+    ⇒ desk.tell (Finalized turn opening)
+
+unstarted : Provider → Text
+  provider ↦ "Couldn't start " ⧺ provider_name provider ⧺ " sign-in. Try again."
+
+landed : Listener × Text → Task Arrival needs Returning
+  trust finishes
+  door, state  ⇒
+    guest ← door @ accept ▷ (guest ↦ Some guest; ✗ _ ↦ None)
+    ⇒ guest ▷ (None ↦ answer Elsewhere; Some guest ↦ greeted door state guest)
+
+greeted : Listener × Text × Connection → Task Arrival needs Returning
+  trust finishes
+  door, state, guest  ⇒
+    head ← head_of guest ""
+    came = (head ▷ (Some text ↦ target_in text; None ↦ None)) ▷ (
+        Some path ↦ arrival path state;
+        None      ↦ Elsewhere)
+    _    ← (guest, bytes (done_page came)) @ send_bytes ▷ (_ ↦ (); ✗ _ ↦ ())
+    ← guest @ close
+    ⇒ came ▷ (Elsewhere ↦ landed door state; _ ↦ answer came)

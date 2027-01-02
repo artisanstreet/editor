@@ -1,0 +1,192 @@
+gives Detail ⊎, Row ⊎, Body ⊎, Section ⊎, Source ⊎, Hit ⊎, section, rows, whole, setting, described,
+    search
+
+use std/data/list (any, flat_map, sorted_by)
+use std/number/integer (larger, smaller)
+use std/text/text (characters, from_characters, is_digit, lower, starts_with)
+use std/text/unicode (is_alphabetic)
+
+Detail     = Always ⊎ WhenMatched
+Row E      = Found {name : Text, hints : Text, about : Text, detail : Detail, control : Maybe E}
+           ⊎ Custom {name : Text, hints : Text, parts : List E}
+           ⊎ Beside E
+Body E     = Rows (List (Row E)) ⊎ Whole E
+Section E  = Section {
+    title : Maybe Text,
+    hints : Text,
+    action : Maybe E,
+    body : Body E,
+    footer : Maybe E}
+Source P E = Source {page : P, label : Text, hints : Text, sections : List (Section E)}
+Hit P E    = Hit {page : P, label : Text, section : Section E, is_described : Bool}
+Scope      = OfRow ⊎ OfSection ⊎ OfPage
+Left       = Left {words : List Text, strength : ℤ}
+Ranked P E = Ranked {rank : ℤ × ℤ × ℤ, hit : Hit P E}
+
+by_name = 4
+
+by_start = 3
+
+by_hint = 2
+
+by_description = 1
+
+shortest_describing = 4
+
+section : ∀ E. Maybe Text × Body E → Section E
+  title, body ↦ Section title "" None body None
+
+rows : ∀ E. Text × List (Row E) → Section E
+  title, all ↦ section (Some title) (Rows all)
+
+whole : ∀ E. Text × Text × E → Section E
+  title, hints, body ↦ (section (Some title) (Whole body)) {hints}
+
+setting : ∀ E. Text × Text × E → Row E
+  name, hints, control ↦ Found name hints "" WhenMatched (Some control)
+
+described : ∀ E. Text × Text × Text × Detail × E → Row E
+  name, hints, about, detail, control ↦ Found name hints about detail (Some control)
+
+words_of : Text → List Text
+  text ↦ keep (gathered (characters (lower text)) [] []) (word ↦ word ≠ "")
+
+gathered : List Char × List Char × List Text → List Text
+  [], word, found             ↦ reverse (from_characters (reverse word) ∷ found)
+  letter ∷ rest, word, found  ↦ is_alphabetic letter ∨ is_digit letter ▷ (
+      True  ↦ gathered rest (letter ∷ word) found;
+      False ↦ gathered rest [] (from_characters (reverse word) ∷ found))
+
+strength : (Text × Text × Text) × Text → ℤ
+  (name, hints, about), word  ↦ by_name    when any (words_of name) (w ↦ w = word)
+  (name, hints, about), word  ↦ by_start   when any (words_of name) (w ↦ starts_with w word)
+  (name, hints, about), word  ↦ by_hint    when any (words_of hints) (w ↦ starts_with w word)
+  (name, hints, about), word  ↦
+      #(characters word) ≥ shortest_describing ∧ any (words_of about) (w ↦ starts_with w word) ▷ (
+          True  ↦ by_description;
+          False ↦ 0)
+
+after : Left × (Text × Text × Text) → Left
+  left, terms ↦ fold left.words (Left [] left.strength) (kept, word ↦ strength terms word ▷ (
+      0     ↦ kept {words = kept.words ⧺ [word]};
+      found ↦ kept {strength = smaller kept.strength found}))
+
+strongest_for : (Text × Text × Text) × Text → ℤ
+  terms, label ↦ fold (words_of label) 0 (best, word ↦ larger best (strength terms word))
+
+row_terms : ∀ E. Row E → Maybe (Text × Text × Text)
+  Found name hints about _ _  ↦ Some (name, hints, about)
+  Custom name hints _         ↦ Some (name, hints, "")
+  Beside _                    ↦ None
+
+in_section : ∀ P E. Source P E × Left → (Section E → List (Ranked P E))
+  source, on_page ↦ (one ↦ (on_page.words, (after on_page (terms_of one)).words, one.body) ▷ (
+      ([], _, _)          ↦ [Ranked (on_page.strength, 3, strongest_for (terms_of one) source.label)
+          (Hit source.page source.label one False)];
+      (_, [], _)          ↦ [Ranked ((after on_page (terms_of one)).strength, 2, 0)
+          (Hit source.page source.label one False)];
+      (_, left, Rows all) ↦ in_rows source one (after on_page (terms_of one)) all;
+      _                   ↦ []))
+
+terms_of : ∀ E. Section E → Text × Text × Text
+  one ↦ (one.title ▷ (Some title ↦ title; None ↦ ""), one.hints, "")
+
+in_rows : ∀ P E. Source P E × Section E × Left × List (Row E) → List (Ranked P E)
+  source, one, left, all ↦ best = 0 ▷ (
+      True  ↦ [];
+      False ↦ [Ranked (best, 1, 0)
+          (Hit source.page source.label (one {action = None, body = Rows kept})
+              (best = by_description))])
+      where matched   = flat_map all (row ↦ row_terms row ▷ (
+                None       ↦ [(row, by_hint, False)];
+                Some terms ↦ after left terms ▷ (on_row ↦ on_row.words ▷ (
+                    [] ↦ [(row, on_row.strength, True)];
+                    _  ↦ [])))),
+            best      = fold matched 0 (most, (_, found, counts) ↦ counts ▷ (
+                True  ↦ larger most found;
+                False ↦ most)),
+            named     =
+                map (keep matched ((_, found, _) ↦ found ≠ by_description)) ((row, _, _) ↦ row),
+            described =
+                map (keep matched ((_, found, _) ↦ found = by_description)) ((row, _, _) ↦ row),
+            kept      = best = by_description ▷ (True ↦ described ⧺ named; False ↦ named)
+
+search : ∀ P E. Text × List (Source P E) → List (Hit P E)
+  query, sources ↦ words_of query ▷ (
+      []    ↦ [];
+      asked ↦ flat_map (sorted_by (sorted_pages (strong asked sources)) stronger_page) (page ↦
+          map page (ranked ↦ ranked.hit)))
+
+strong : ∀ P E. List Text × List (Source P E) → List (List (Ranked P E))
+  asked, sources ↦ most > by_description ▷ (
+      True  ↦ map found (page ↦ keep page (ranked ↦ first_of ranked.rank > by_description));
+      False ↦ found)
+      where found = map sources (source ↦
+                flat_map source.sections
+                    (in_section source
+                        (after (Left asked by_name) (source.label, source.hints, "")))),
+            most  = fold (flat_map found (page ↦ page)) 0 (best, ranked ↦
+                larger best (first_of ranked.rank))
+
+first_of : ℤ × ℤ × ℤ → ℤ
+  (a, _, _) ↦ a
+
+sorted_pages : ∀ P E. List (List (Ranked P E)) → List (List (Ranked P E))
+  pages ↦
+      map (keep pages (page ↦ #page > 0)) (page ↦ sorted_by page (a, b ↦ is_above a.rank b.rank))
+
+stronger_page : ∀ P E. List (Ranked P E) × List (Ranked P E) → Bool
+  a ∷ _, b ∷ _  ↦ is_above a.rank b.rank
+  _, _          ↦ True
+
+is_above : (ℤ × ℤ × ℤ) × (ℤ × ℤ × ℤ) → Bool
+  (a, b, c), (x, y, z) ↦ a > x ∨ a = x ∧ (b > y ∨ b = y ∧ c ≥ z)
+
+sample : List (Source Text Text) = [
+    Source "general" "General" "preferences" [
+        rows "Performance" [
+            setting "Refresh rate" "display monitor fps 60 hz" "rate",
+            setting "V-Sync" "vsync vertical gpu" "switch"],
+        rows "Assistance" [described "Suggest next message" ""
+            "After each turn, the composer offers a reply." WhenMatched "switch"]],
+    Source "computers" "Computers" "machines forges" [
+        rows "Relay" [setting "relay" "remote" "switch"],
+        rows "Computers" [setting "Studio" "" "gear", setting "Laptop" "" "gear"]],
+    Source "codex" "ChatGPT" "engine harness codex openai" [(rows "Behaviour" [
+        setting "Code mode" "" "switch",
+        setting "Background compaction" "" "switch"])
+        {action = Some "add"}],
+    Source "skills" "Skills" "" [rows "Skills" [setting "docs" "" "docs", Beside "failure"]]]
+
+found_names : Text → List (Text × List Text)
+  query ↦ map (search query sample) (hit ↦ (
+      hit.page,
+      hit.section.body ▷ (
+          Whole one ↦ [one];
+          Rows all  ↦ map all (
+              Found name _ _ _ _ ↦ name;
+              Custom name _ _    ↦ name;
+              Beside one         ↦ one))))
+
+actions_kept : Text → List (Maybe Text)
+  query ↦ map (search query sample) (hit ↦ hit.section.action)
+
+test found_names from "editor-settings tests/settings/search.rs"
+  "comp"              ↦ [
+      ("computers", ["Studio", "Laptop"]),
+      ("computers", ["relay"]),
+      ("codex", ["Background compaction"])]
+  "composer"          ↦ [("general", ["Suggest next message"])]
+  "codex compaction"  ↦ [("codex", ["Background compaction"])]
+  "Codex BEHAVIOUR"   ↦ [("codex", ["Code mode", "Background compaction"])]
+  "codex refresh"     ↦ []
+  "v-sync"            ↦ [("general", ["V-Sync"])]
+  "fps"               ↦ [("general", ["Refresh rate"])]
+  "action"            ↦ []
+  " – "               ↦ []
+  "docs"              ↦ [("skills", ["docs", "failure"])]
+  "failure"           ↦ []
+
+test actions_kept from "editor-settings tests/settings/search.rs"
+  "compaction"  ↦ [None]
+  "codex"       ↦ [Some "add"]

@@ -1,0 +1,78 @@
+gives say, forge_value, is_switched, forge_switch, select, select_by, problem, told_problem,
+    gear_of, unfolding
+
+use api/setting (is_on, setting_named, switch_in)
+use client/icons as icons
+use client/icons (icon)
+use client/pages/pages (PageMessage)
+use client/pages/settings/kit (Line, gear, picker, switch, trouble)
+use client/pages/settings/requests (Problem)
+use client/pages/settings/state (SettingsMessage)
+use client/pages/settings/writes (shown)
+use client/parts (full, none, blank, growing, pressing)
+use client/shapes (pane)
+use client/state (State, Message)
+use client/theme (Tones)
+use client/words as words
+use element (Element, Look, look, box, phrase)
+use layout (Length, Sides, Align, Frame, frame)
+use std/format/json (Json)
+use text/paragraph (Flowing)
+
+say : SettingsMessage → Message
+  message ↦ Paged (ToSettings message)
+
+forge_value : State × Text → Json
+  state, key ↦ shown state.pages.settings.writes state.book.settings key ▷ (
+      Some value ↦ value;
+      None       ↦ setting_named key ▷ (Some setting ↦ setting.fallback; None ↦ Null))
+
+is_switched : State × Text → Bool
+  state, key ↦ is_on (switch_in key (Some (forge_value state key)))
+
+forge_switch : Tones × State × Text → Element Message
+  t, state, key ↦ switch t ("setting " ⧺ key) is_lit True (say (Setting key (Flag (¬ is_lit))))
+      where is_lit = is_switched state key
+
+select : Tones × State × Text × F64 × Text × List (Text × Bool × Message) → Element Message
+  t, state, key, width, shown, all ↦
+      select_by t state key width shown (say (Unrolled (Some key))) all
+
+select_by : Tones × State × Text × F64 × Text × Message × List (Text × Bool × Message)
+    → Element Message
+  t, state, key, width, shown, opening, all ↦ picker t key width shown is_open
+      (is_open ▷ (True ↦ say (Unrolled None); False ↦ opening))
+      (map all ((name, is_chosen, message) ↦ option t name is_chosen message))
+      where is_open = state.pages.settings.menu = Some key
+
+option : Tones × Text × Bool × Message → Element Message
+  t, name, is_chosen, message ↦ (pressing
+      (box
+          (frame {
+              width = full,
+              height = Pixels 36.0,
+              shrink = 0.0,
+              gap = Pixels 8.0,
+              align = Centred,
+              padding = Sides (Pixels 12.0) none (Pixels 12.0) none})
+          [
+              box growing [phrase name (words.label {flowing = Some Trimmed})],
+              is_chosen ▷ (True ↦ icon icons.check 16.0 t.muted; False ↦ blank 16.0 16.0)])
+      message)
+      {look = (touch ↦ look {face = touch.hovered ▷ (True ↦ Some (pane t 6.4); False ↦ None)})}
+
+problem : Tones × State × Text × Maybe Text × List (Element Message) → Element Message
+  t, state, headline, detail, buttons ↦ trouble t headline detail
+      (state.pages.settings.told = Some headline) (say (Telling headline)) buttons
+
+told_problem : Tones × State × Problem × List (Element Message) → Element Message
+  t, state, Problem headline detail, buttons ↦ problem t state headline detail buttons
+
+unfolding : State × Text → Message
+  state, key ↦ say (Unrolled (state.pages.settings.menu = Some key ▷ (
+      True  ↦ None;
+      False ↦ Some key)))
+
+gear_of : Tones × State × Text × List Line → Element Message
+  t, state, key, lines ↦
+      gear t key (state.pages.settings.menu = Some key) (unfolding state key) lines

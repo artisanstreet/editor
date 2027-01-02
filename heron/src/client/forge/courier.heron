@@ -9,6 +9,7 @@ use client/asking (Verdict, verdict_json)
 use client/drafts/kept (KeepErrand)
 use client/drafts/submission (Parcel, parcel_from)
 use client/forge/book (News, book_from, envelope_from, page_from)
+use client/models/engines (engine_cards)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
@@ -144,7 +145,8 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
 
 turned_page : ∀ M. Post M × PageErrand → Task 𝟙 needs Couriering
   desk, errand ⇒
-    messages ← page_fetched desk.folder desk.link errand
+    messages ←
+        page_fetched desk.folder desk.link (message ↦ post desk.news (desk.paged message)) errand
     ⇒ each_told desk messages
 
 each_told : ∀ M. Post M × List PageMessage → Task 𝟙
@@ -298,7 +300,7 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
     ! None
   desk, Survey ⇒
     value ← asked desk.link "/engines?compact=true"
-    ! Some (Surveyed (offers_from value) (metered_from value))
+    ! Some (Surveyed (offers_from value) (engine_cards value) (metered_from value))
   desk, Found path ⇒
     id    ← fresh_id ()
     value ← sent desk.link "POST" "/projects" (Obj [("id", Str id), ("path", Str path)])

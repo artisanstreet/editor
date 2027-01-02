@@ -1,0 +1,74 @@
+gives Writes ⊎, Trouble ⊎, no_writes, write, settled, dismissed, shown, troubles
+
+use json (with_member)
+use std/data/map (Map, drop, empty, entries, find, put)
+use std/format/json (Json, member)
+
+Write   = Write {value : Json, before : Maybe Json, is_sending : Bool, next : Maybe Json}
+Trouble = Trouble {value : Json, why : Text}
+Writes  = Writes {all : Map Text Write, refused : Map Text Trouble}
+
+no_writes : Writes = Writes empty empty
+
+write : Writes × Json × Text × Json → Writes × Maybe Json
+  writes, saved, key, value ↦ find writes.all key ▷ (
+      Some (Write _ before True _) ↦
+          (cleared {all = put writes.all key (Write value before True (Some value))}, None);
+      _                            ↦ (
+          cleared {all = put writes.all key (Write value (member saved key) True None)},
+          Some value))
+      where cleared = dismissed writes key
+
+settled : Writes × Json × Text × Maybe Text → Writes × Maybe Json
+  writes, sent, key, refusal ↦ (find writes.all key, refusal) ▷ (
+      (None, _) ↦ (writes, None);
+      (Some (Write value before _ (Some next)), _) ↦
+          (writes {all = put writes.all key (Write value before True None)}, Some next);
+      (Some (Write value before _ None), None)     ↦
+          (writes {all = put writes.all key (Write value before False None)}, None);
+      (Some _, Some why)                           ↦ (
+          Writes {all = drop writes.all key, refused = put writes.refused key (Trouble sent why)},
+          None))
+
+dismissed : Writes × Text → Writes
+  writes, key ↦ writes {refused = drop writes.refused key}
+
+shown : Writes × Json × Text → Maybe Json
+  writes, saved, key ↦ find writes.all key ▷ (
+      Some (Write value _ True _)       ↦ Some value;
+      Some (Write value before False _) ↦ member saved key = before ▷ (
+          True  ↦ Some value;
+          False ↦ member saved key);
+      None                              ↦ member saved key)
+
+troubles : Writes → List (Text × Trouble)
+  writes ↦ entries writes.refused
+
+Event = Chosen ℤ ⊎ Accepted ℤ ⊎ Refused ℤ ⊎ Spread ℤ
+Play  = Play {writes : Writes, saved : Json, sent : List ℤ}
+
+played : List Event → Maybe Json × List ℤ × List (Text × Text)
+  events ↦ fold events (Play no_writes (Obj [("limit", Whole 1)]) []) after ▷ (play ↦ (
+      shown play.writes play.saved "limit",
+      reverse play.sent,
+      map (troubles play.writes) ((key, trouble) ↦ (key, trouble.why))))
+
+after : Play × Event → Play
+  play, Chosen n    ↦ sending play (write play.writes play.saved "limit" (Whole n))
+  play, Accepted n  ↦ sending play (settled play.writes (Whole n) "limit" None)
+  play, Refused n   ↦ sending play (settled play.writes (Whole n) "limit" (Some "no"))
+  play, Spread n    ↦ play {saved = with_member play.saved "limit" (Whole n)}
+
+sending : Play × (Writes × Maybe Json) → Play
+  play, (writes, sent) ↦
+      play {writes, sent = sent ▷ (Some (Whole n) ↦ n ∷ play.sent; _ ↦ play.sent)}
+
+test played from "editor-settings src/settings/preferences.rs"
+  []  ↦ (Some (Whole 1), [], [])
+  [Chosen 2]                                  ↦ (Some (Whole 2), [2], [])
+  [Chosen 2, Accepted 2]                      ↦ (Some (Whole 2), [2], [])
+  [Chosen 2, Accepted 2, Spread 2, Spread 3]  ↦ (Some (Whole 3), [2], [])
+  [Chosen 2, Chosen 3, Chosen 4]              ↦ (Some (Whole 4), [2], [])
+  [Chosen 2, Chosen 3, Chosen 4, Accepted 2]  ↦ (Some (Whole 4), [2, 4], [])
+  [Chosen 2, Refused 2]                       ↦ (Some (Whole 1), [2], [("limit", "no")])
+  [Chosen 2, Refused 2, Chosen 3]             ↦ (Some (Whole 3), [2, 3], [])

@@ -28,6 +28,8 @@ use client/finding (Hit)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
+use client/pages/settings/about/state (AboutMessage)
+use client/pages/settings/state (awaits_folder, holds_escape, SettingsMessage)
 use client/pages/usage/state as usage
 use client/enclosures (
     Enclosure, Origin, Load, packed, Standing, landed, without, repacked, standing)
@@ -380,7 +382,7 @@ pace : State → ℤ
 
 taken : State × Message → State × List Errand
   state, Heard news             ↦
-      told (in_line (state {book = heard state.book news})) news ▷ ((next, errands) ↦
+      noticed (told (in_line (state {book = heard state.book news})) news) news ▷ ((next, errands) ↦
       pictures_due next news ▷ ((next, more) ↦
       passages_due next ▷ ((last, texts) ↦ (last, errands ⧺ more ⧺ texts))))
   state, Picked thread          ↦ picked state thread
@@ -388,7 +390,11 @@ taken : State × Message → State × List Errand
   state, Aimed at               ↦ aimed state at
   state, Skimming cursor        ↦
       (state {menu = Outline cursor (state.calls + 1), calls = state.calls + 1}, [])
-  state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
+  state, Renewed                ↦
+      (state {place = Starting, menu = Shut, trouble = None, settings = False}) ▷ (next ↦
+          state.settings ▷ (
+              True  ↦ paged next (pages.left state.pages state.book state.now Settings);
+              False ↦ (next, [])))
   state, Wrote text             ↦ (
       state {
           drafts = put state.drafts (writing_key state) text,
@@ -430,7 +436,10 @@ taken : State × Message → State × List Errand
       (state {configs = put state.configs (place_key state) config}, [Keep config])
   state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
-  state, Founded path           ↦ (state, [Found path])
+  state, Founded path           ↦ state.settings ∧ awaits_folder state.pages.settings ▷ (
+      True  ↦ paged state
+          (pages.step state.pages state.book state.now (ToSettings (InAbout (FolderChosen path))));
+      False ↦ (state, [Found path]))
   state, Dismissed              ↦ state.enlarged ≠ None ▷ (
       True  ↦ (state {enlarged = None}, []);
       False ↦ dismissed state)
@@ -441,7 +450,8 @@ taken : State × Message → State × List Errand
   state, Preferred preferences  ↦ (state {preferences}, [])
   state, Flipped                ↦ preferring state "theme" (Str (flipped (mode_here state)))
   state, Visited Settings       ↦ visited (state {settings = True}) Settings
-  state, Visited page           ↦ visited (state {place = Visiting page, trouble = None}) page
+  state, Visited page           ↦
+      visited (state {place = Visiting page, settings = False, trouble = None}) page
   state, MovedTo host           ↦
       (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
   state, Paged message          ↦ paged state (pages.step state.pages state.book state.now message)
@@ -570,8 +580,10 @@ folder_here : State → Maybe Text
 dismissed : State → State × List Errand
   state ↦ (state.lost, state.menu, state.naming, state.settings) ▷ (
       (Some _, _, _, _)        ↦ (state {lost = None}, []);
-      (None, Shut, None, True) ↦
-          paged (state {settings = False}) (pages.left state.pages state.book state.now Settings);
+      (None, Shut, None, True) ↦ holds_escape state.pages.settings state.book ▷ (
+          True  ↦ paged state (pages.step state.pages state.book state.now (ToSettings Backed));
+          False ↦ paged (state {settings = False})
+              (pages.left state.pages state.book state.now Settings));
       _                        ↦ (state {menu = Shut, naming = None}, []))
 
 moved : State → State
@@ -580,6 +592,7 @@ moved : State → State
       place = Starting,
       project = None,
       menu = Shut,
+      settings = False,
       reaching = False,
       query = "",
       hits = [],
@@ -587,6 +600,13 @@ moved : State → State
       awaited = [],
       pages = pages.first,
       trouble = None}
+
+noticed : (State × List Errand) × News → State × List Errand
+  (state, errands), Came envelope  ↦ paged state
+          (pages.step state.pages state.book state.now (ToSettings (Noticed envelope.change)))
+      ▷ ((next, more) ↦ (next, errands ⧺ more))
+      when state.settings
+  done, _                          ↦ done
 
 reached : State → State × List Errand
   state ↦ is_reachable state ▷ (

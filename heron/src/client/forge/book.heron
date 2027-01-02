@@ -15,6 +15,8 @@ use api/thread (
 use api/thread as api
 use client/album (Shot, Badge)
 use client/finding (Hit)
+use client/models/browsers (Browsers, browsers_from)
+use client/models/engines (EngineCard, engine_cards)
 use client/limits (Metered, metered_from)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
@@ -39,6 +41,9 @@ Book     = Book {
     waiting : List PendingItem,
     page : Maybe Page,
     offers : List Offer,
+    engines : List EngineCard,
+    browsers : Browsers,
+    forge : Maybe Text,
     metered : List Metered,
     is_reached : Bool,
     computer : Text,
@@ -66,7 +71,7 @@ News     = Loaded Book
          ⊎ Skimmed Text (List Marker)
          ⊎ Learned Text Passage
          ⊎ Came Envelope
-         ⊎ Surveyed (List Offer) (List Metered)
+         ⊎ Surveyed (List Offer) (List EngineCard) (List Metered)
          ⊎ Made Text
          ⊎ Passed Text
          ⊎ Bounced {draft : Text, why : Text}
@@ -97,12 +102,14 @@ Snapshot = Snapshot {
     runs : List Run,
     waiting : List PendingItem,
     engines : Json,
+    browsers : Json,
+    forge_version : Maybe Text,
     settings : Json,
     turn_holders : List PendingItem,
     queues_messages : Bool}
 
-no_book : Book =
-    Book 0 [] empty empty [] None [] [] False "This computer" (Obj []) no_saved [] [] empty False
+no_book : Book = Book 0 [] empty empty [] None [] [] Unheard None [] False "This computer" (Obj [])
+    no_saved [] [] empty False
 
 book_styles : Text → Style
   "Snapshot"  ↦ plain_style {
@@ -110,6 +117,7 @@ book_styles : Text → Style
           ("waiting", Arr []),
           ("runs", Arr []),
           ("engines", Arr []),
+          ("browsers", Null),
           ("settings", Obj []),
           ("turn_holders", Arr []),
           ("queues_messages", Flag False)]}
@@ -127,6 +135,9 @@ book_of : Snapshot → Book
       waiting = found.waiting,
       page = None,
       offers = offers_from found.engines,
+      engines = engine_cards found.engines,
+      browsers = browsers_from found.browsers,
+      forge = found.forge_version,
       metered = metered_from found.engines,
       is_reached = True,
       computer = no_book.computer,
@@ -202,27 +213,28 @@ taken_back : Book × Text → Book
 
 told : Book × News → Book
   book, news ↦ news ▷ (
-      Loaded fresh             ↦ fresh {
+      Loaded fresh                    ↦ fresh {
           page = book.page,
           computer = book.computer,
           sent = book.sent,
           hints = book.hints};
-      Opened thread page       ↦ on_page book thread (p ↦
+      Opened thread page              ↦ on_page book thread (p ↦
           (filled (p {items = empty, work = [], passages = kept_passages p.passages}) page) {
               has_more = page.more,
               is_loaded = True});
-      Earlier thread page      ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
-      Fetched thread span page ↦ on_page book thread (p ↦
+      Earlier thread page             ↦
+          on_page book thread (p ↦ (filled p page) {has_more = page.more});
+      Fetched thread span page        ↦ on_page book thread (p ↦
           filled (p {work = keep p.work (other ↦ other.first ≠ span.first)}) page);
-      Skimmed thread outline   ↦ on_page book thread (p ↦ p {outline});
-      Learned id passage       ↦ book {page = learned book.page id passage};
-      Surveyed offers metered  ↦ book {offers, metered};
-      Parted _                 ↦ book {is_reached = False};
-      Rejoined                 ↦ book {is_reached = True};
-      Met computer             ↦ book {computer};
-      Came envelope            ↦
+      Skimmed thread outline          ↦ on_page book thread (p ↦ p {outline});
+      Learned id passage              ↦ book {page = learned book.page id passage};
+      Surveyed offers engines metered ↦ book {offers, engines, metered};
+      Parted _                        ↦ book {is_reached = False};
+      Rejoined                        ↦ book {is_reached = True};
+      Met computer                    ↦ book {computer};
+      Came envelope                   ↦
           changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;
-      _                        ↦ book)
+      _                               ↦ book)
 
 learned : Maybe Page × Text × Passage → Maybe Page
   None, _, _              ↦ None
@@ -258,24 +270,26 @@ with_item : Page × StoredItem → Page
 
 changed : Book × Change → Book
   book, change ↦ change ▷ (
-      ProjectSaved project        ↦ book {
+      ProjectSaved project                  ↦ book {
           projects = keep book.projects (p ↦ p.id ≠ project.id)
               ⧺ (project.is_removed ▷ (True ↦ []; False ↦ [project]))};
-      ThreadSaved thread          ↦ book {threads = put book.threads thread.id thread};
-      ThreadRemoved thread        ↦ book {threads = maps.drop book.threads thread};
-      ItemSaved item              ↦ on_page
+      ThreadSaved thread                    ↦ book {threads = put book.threads thread.id thread};
+      ThreadRemoved thread                  ↦ book {threads = maps.drop book.threads thread};
+      ItemSaved item                        ↦ on_page
           (with_holder (with_waiting book item.id item.thread_id item.status) item.id item.thread_id
               (holds_the_turn item))
           item.thread_id (page ↦ with_item page item);
-      ItemState id thread s holds ↦ with_waiting book id thread s ▷ (next ↦ (holds, s) ▷ (
-          (Some is_held, _) ↦ with_holder next id thread is_held;
-          (None, Running)   ↦ next;
-          _                 ↦ with_holder next id thread False));
-      Suggestion thread hint      ↦ book {
+      ItemState id thread s holds           ↦ with_waiting book id thread s ▷ (next ↦
+          (holds, s) ▷ (
+              (Some is_held, _) ↦ with_holder next id thread is_held;
+              (None, Running)   ↦ next;
+              _                 ↦ with_holder next id thread False));
+      Suggestion thread hint                ↦ book {
           hints = hint ▷ (
               Some text ↦ put book.hints thread text;
               None      ↦ maps.drop book.hints thread)};
-      RunSaved run                ↦ on_page (book {runs = with_run book.runs run}) run.thread_id
+      RunSaved run                          ↦ on_page (book {runs = with_run book.runs run})
+          run.thread_id
           (page ↦ (is_live run ▷ (True ↦ page; False ↦ page {live = empty})) {
               runs = put page.runs run.id run});
       Live thread target text is_appended _ ↦ live_key target ▷ (
@@ -285,13 +299,17 @@ changed : Book × Change → Book
                       (find page.live key ▷ (Some kept ↦ kept; None ↦ stored_text page key)) ⧺ text;
                   False ↦ text))});
           None     ↦ book);
-      SettingSaved key value      ↦ with_settings book (with_member book.settings key value);
-      EngineChanged status _      ↦ book {
+      SettingSaved key value                ↦
+          with_settings book (with_member book.settings key value);
+      EngineChanged status _                ↦ book {
           offers = fold (offers_from (Arr [status])) book.offers (offers, fresh ↦ map offers (old ↦
               old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old))),
+          engines = fold (engine_cards (Arr [status])) book.engines (cards, fresh ↦
+              map cards (old ↦ old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old))),
           metered = fold (metered_from (Arr [status])) book.metered (all, fresh ↦ map all (old ↦
               old.engine = fresh.engine ▷ (True ↦ fresh; False ↦ old)))};
-      _                           ↦ book)
+      BrowsersChanged now _                 ↦ book {browsers = browsers_from now};
+      _ ↦ book)
 
 with_settings : Book × Json → Book
   book, settings ↦ book {settings, saved = saved_from settings}

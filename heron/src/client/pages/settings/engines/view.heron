@@ -1,0 +1,322 @@
+gives sections, account_form
+
+use api/engine (EngineId, display_name, enabled_setting, engine_name, pools_accounts)
+use api/install (InstallState)
+use api/plan (PlanReading, plan_label)
+use api/seat as seats
+use api/seat (Pooling)
+use api/setting (setting_named)
+use api/sign_in as signing
+use client/models/engines (EngineCard, PooledAccount, card_of)
+use client/models/menu (mark)
+use client/pages/settings/carve (carve, edging, middle)
+use client/pages/settings/controls (say, forge_switch, gear_of, problem, select_by, told_problem)
+use client/icons (icon)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (
+    Weight, Face, Line, about, actions, apart, block, button, dialog, field, footed, halves, label,
+    meta, mono, muted, named_field, note, row_of, stacked, switch, tag, tile, tiled_row, well)
+use client/pages/settings/engines/commands (EngineCommand)
+use client/pages/settings/engines/state (
+    Adding, EnginesMessage, Target, adding_engine, code_of, is_busy, is_cancelling, login_of,
+    shows_form, trouble_of, version_choices, version_command)
+use client/pages/settings/searching (Body, Detail, Row, Section, described, rows, section)
+use client/pages/settings/state (SettingsMessage)
+use client/parts (behind, full)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element, Look, box, phrase)
+use flex (Pack)
+use layout (Align, Length, Frame, frame)
+use std/data/list (any, flat_map)
+use std/text/text (characters, from_characters, holds, without_start)
+use text/paragraph (Flowing)
+use text/spacing (trimmed)
+
+sections : Tones × State × EngineId → List (Section (Element Message))
+  t, state, engine ↦ card_of state.book.engines engine ▷ (
+      None      ↦ [section None
+          (Rows [Beside (note t ("This Forge reported no " ⧺ display_name engine ⧺ " engine."))])];
+      Some card ↦ [installation t state card]
+          ⧺ (behaviours engine ▷ (
+              []   ↦ [];
+              keys ↦ [rows "Behaviour" (flat_map keys (key ↦ behaviour t state key))]))
+          ⧺ [accounts t state card])
+
+behaviours : EngineId → List Text
+  Claude       ↦ ["claude_code_mode"]
+  Codex        ↦ ["codex_code_mode", "codex_background_compaction"]
+  OpenCode     ↦ ["opencode_code_mode"]
+  Antigravity  ↦ []
+
+behaviour : Tones × State × Text → List (Row (Element Message))
+  t, state, key ↦ setting_named key ▷ (
+      Some known ↦
+          [described known.label "" known.description WhenMatched (forge_switch t state key)];
+      None       ↦ [])
+
+command : EngineId × EngineCommand → Message
+  engine, order ↦ say (InEngines (Commanding engine order))
+
+installation : Tones × State × EngineCard → Section (Element Message)
+  t, state, card ↦ (section None
+      (Rows [Custom "Version" "install update enable"
+          (tiled_row (Some (tile (mark t card.engine 16.0)))
+                  (apart 8.0
+                      (phrase (display_name card.engine) label
+                          ∷ (is_working ▷ (
+                              True  ↦ [icon glyphs.spinner 16.0 (carve t).dim];
+                              False ↦ []))))
+                  (Some
+                      (actions [
+                          forge_switch t state (enabled_setting card.engine),
+                          install_control t state card]))
+                  False
+              ∷ (card.install ▷ (
+                  Failed why ↦ [block
+                      (problem t state (display_name card.engine ⧺ " couldn't be installed.")
+                          (known_words why) [])];
+                  _          ↦ [])))]))
+      where is_working = is_busy state.pages.settings.engines card.engine
+                ∨ (card.install ▷ (Downloading _ _ _ ↦ True; Verifying _ ↦ True; _ ↦ False))
+
+known_words : Text → Maybe Text
+  why ↦ trimmed why ▷ ("" ↦ None; _ ↦ Some why)
+
+install_control : Tones × State × EngineCard → Element Message
+  t, state, card ↦ card.install ▷ (
+      Absent                       ↦ installing "Install";
+      Failed _                     ↦ installing "Try again";
+      Installed version _          ↦ select_by t state (version_key card.engine) 148.0 version
+          (say (ChoosingVersion card.engine (version_key card.engine)))
+          (map (version_choices card) (one ↦ (one, one = version, chosen card one)));
+      Downloading version got size ↦ about t
+          ("Installing " ⧺ name ⧺ " " ⧺ version ⧺ "…"
+              ⧺ (size ▷ (
+                  Some all ↦ all > 0 ▷ (True ↦ " " ⧺ decimal (got * 100 / all) ⧺ "%"; False ↦ "");
+                  None     ↦ "")));
+      Verifying version            ↦ about t ("Verifying " ⧺ name ⧺ " " ⧺ version ⧺ "…"))
+      where name       = display_name card.engine,
+            installing = (words ↦
+                button t ("install " ⧺ engine_name card.engine) Primary (Words words)
+                    (¬ is_busy state.pages.settings.engines card.engine)
+                    (command card.engine Install))
+
+version_key : EngineId → Text
+  engine ↦ "version of " ⧺ engine_name engine
+
+chosen : EngineCard × Text → Message
+  card, version ↦ version_command card version ▷ (
+      Some order ↦ command card.engine order;
+      None       ↦ say (Unrolled None))
+
+accounts : Tones × State × EngineCard → Section (Element Message)
+  t, state, card ↦ (rows "Accounts"
+      (main_account t state card
+          ⧺ map (keep card.accounts (one ↦ ¬ is_logging_in one.sign_in)) (one ↦
+              pooled_account t state card.engine one)))
+      {
+          hints = card.engine = Codex ▷ (True ↦ "sign in login api key"; False ↦ "sign in login"),
+          action = card.install ▷ (
+              Installed _ _ ↦ Some
+                  (button t ("add account " ⧺ engine_name card.engine) Primary (Words "Add new")
+                      (login_of card = None ∧ ¬ is_busy engines card.engine)
+                      (say (InEngines (card.engine = Codex ▷ (
+                          True  ↦ ChoosingWay;
+                          False ↦ AddingAccount card.engine)))));
+              _             ↦ None),
+          footer = (shows_form engines card, trouble_of engines card.engine) ▷ (
+              (False, Some why) ↦ Some (told_problem t state why []);
+              _                 ↦ None)}
+      where engines = state.pages.settings.engines
+
+is_logging_in : signing.SignInState → Bool
+  state ↦ signing.is_logging_in state
+
+main_account : Tones × State × EngineCard → List (Row (Element Message))
+  t, state, card ↦ card.sign_in ▷ (
+      signing.SignedIn account _ ↦ [Custom (account ▷ (Some name ↦ name; None ↦ "")) "" [account_row
+          t state card.sign_in
+          (pools_accounts card.engine ∧ card.accounts ≠ [] ▷ (
+              True  ↦ Some (pool_switch t card.engine seats.Primary card.primary_pooling);
+              False ↦ None))
+          ("account options " ⧺ engine_name card.engine) (command card.engine Logout)]];
+      signing.Failed why         ↦ [Beside
+          (block (problem t state "Couldn't read the account status." (known_words why) []))];
+      signing.SignedOut          ↦ card.engine = OpenCode ▷ (
+          True  ↦ [Beside
+              (tiled_row None
+                  (stacked 3.0 [
+                      phrase "Not signed in" label,
+                      phrase "Free models only" (muted t meta)])
+                  None True)];
+          False ↦ [standing t "No accounts connected"]);
+      signing.Unknown            ↦ [standing t "Checking accounts…"];
+      signing.LoggingIn _ _ _    ↦ [standing t "Signing in…"])
+
+standing : Tones × Text → Row (Element Message)
+  t, text ↦ Beside (row_of (phrase text (muted t label)) None False)
+
+pooled_account : Tones × State × EngineId × PooledAccount → Row (Element Message)
+  t, state, engine, one ↦ Custom name ""
+      ((one.sign_in ▷ (
+              signing.Failed why ↦
+                  [block (problem t state "Couldn't read this account." (known_words why) [])];
+              _                  ↦ []))
+          ⧺ [account_row t state one.sign_in
+              (Some (pool_switch t engine (seats.Pooled one.id) one.pooling))
+              ("account options " ⧺ one.id) (command engine (RemoveAccount one.id))])
+      where name = one.sign_in ▷ (signing.SignedIn (Some account) _ ↦ account; _ ↦ "")
+
+pool_switch : Tones × EngineId × seats.Seat × Pooling → Element Message
+  t, engine, seat, pooling ↦
+      switch t key (pooling = Included) True (command engine (SetPooling seat (pooling ▷ (
+          Included ↦ Excluded;
+          Excluded ↦ Included))))
+      where key = "pooling " ⧺ engine_name engine
+                ⧺ (seat ▷ (seats.Primary ↦ ""; seats.Pooled account ↦ " " ⧺ account))
+
+account_row : Tones × State × signing.SignInState × Maybe (Element Message) × Text × Message
+    → Element Message
+  t, state, sign_in, pool, key, removing ↦ tiled_row None
+      (stacked 3.0
+          (apart 8.0
+                  (phrase title label
+                      ∷ (sign_in ▷ (signing.SignedIn _ _ ↦ [tag t "Active"]; _ ↦ [])))
+              ∷ (below ▷ (Some text ↦ [phrase text (muted t meta)]; None ↦ []))))
+      (Some
+          (apart 12.0
+              ((pool ▷ (Some one ↦ [one]; None ↦ []))
+                  ⧺ [gear_of t state key [Choice "Remove account" glyphs.trash True removing]])))
+      True
+      where (title, below) = account_words sign_in
+
+account_words : signing.SignInState → Text × Maybe Text
+  signing.SignedIn (Some "API Key") _   ↦ ("API Key", Some "API Key")
+  signing.SignedIn (Some account) plan  ↦ (account, plan_words plan)
+  signing.SignedIn None plan            ↦ ("Signed in", plan_words plan)
+  signing.Unknown                       ↦ ("Checking this account…", None)
+  signing.LoggingIn _ _ _               ↦ ("Signing in…", None)
+  signing.SignedOut                     ↦ ("Not signed in", None)
+  signing.Failed _                      ↦ ("Couldn't read this account", None)
+
+plan_words : Maybe PlanReading → Maybe Text
+  Some (Known plan)  ↦ Some (plan_label plan)
+  _                  ↦ None
+
+account_form : Tones × State × EngineId → List (Element Message)
+  t, state, engine ↦ card_of state.book.engines engine ▷ (
+      None      ↦ [];
+      Some card ↦ shows_form engines card ▷ (
+          False ↦ [];
+          True  ↦ [dialog t "Add an account" 440.0 16.0 (say (InEngines (LeavingForm engine)))
+              (login_of card ▷ (Some _ ↦ Stayed; None ↦ say (InEngines (LeavingForm engine))))
+              ((trouble_of engines engine ▷ (Some why ↦ [told_problem t state why []]; None ↦ []))
+                  ⧺ form_parts t state card)]))
+      where engines = state.pages.settings.engines
+
+form_parts : Tones × State × EngineCard → List (Element Message)
+  t, state, card ↦ (login_of card, state.pages.settings.engines.adding) ▷ (
+      (Some (sign_in, target), _) ↦ login_parts t state card.engine sign_in target;
+      (None, Some Choosing)       ↦ choosing_parts t state;
+      (None, Some (Keying key))   ↦ key_parts t key;
+      (None, _)                   ↦ [about t ("Waiting for " ⧺ display_name card.engine ⧺ "…")])
+
+choosing_parts : Tones × State → List (Element Message)
+  t, state ↦ [
+      about t "Sign in with your ChatGPT account, or use an OpenAI API key.",
+      halves 8.0
+          (button t "use api key" Secondary (Words "Use an API key") is_free
+              (say (InEngines OpeningKey)))
+          (button t "use account" Primary (Words "Sign in") is_free
+              (say (InEngines (AddingAccount Codex))))]
+      where is_free = ¬ is_busy state.pages.settings.engines Codex
+
+key_parts : Tones × Text → List (Element Message)
+  t, key ↦ [
+      named_field t "API Key"
+          (field t "api key" key "sk-…" (text ↦ say (InEngines (TypingKey text)))
+              (Some (say (InEngines SavingKey)))),
+      actions [
+          button t "api key cancel" Quiet (Words "Cancel") True
+              (say (InEngines (LeavingForm Codex))),
+          button t "api key save" Primary (Words "Save") True (say (InEngines SavingKey))]]
+
+login_parts : Tones × State × EngineId × signing.SignInState × Target → List (Element Message)
+  t, state, engine, signing.LoggingIn url code takes_code, target  ↦
+      [about t (instruction engine url code takes_code)]
+          ⧺ (code ▷ (Some word ↦ [digits t word]; None ↦ []))
+          ⧺ (url ▷ (
+              Some link ↦ [halves 8.0
+                  (code ▷ (
+                      Some word ↦ button t "copy code" Secondary (Words "Copy code") True
+                          (say (Duplicating word));
+                      None      ↦ button t "copy link" Secondary (Words "Copy link") True
+                          (say (Duplicating link))))
+                  (button t "open sign-in" (next (¬ is_pasted)) (Words "Open sign-in page") True
+                      (say (Following link)))];
+              None      ↦ []))
+          ⧺ (takes_code ▷ (
+              True  ↦ [named_field t "Code"
+                  (field t "sign-in code" pasted "Paste the code"
+                      (text ↦ say (InEngines (Coding engine text)))
+                      (Some (say (InEngines (SubmittingCode engine target)))))];
+              False ↦ []))
+          ⧺ [footed None
+              ([button t "cancel login" Quiet
+                      (Words (is_leaving ▷ (True ↦ "Cancelling…"; False ↦ "Cancel"))) (¬ is_leaving)
+                      (say (InEngines (LeavingForm engine)))]
+                  ⧺ (takes_code ▷ (
+                      True  ↦ [button t "submit code" (next is_pasted) (Words "Submit code")
+                          (is_pasted ∧ ¬ is_busy engines engine)
+                          (say (InEngines (SubmittingCode engine target)))];
+                      False ↦ [])))]
+      where engines    = state.pages.settings.engines,
+            pasted     = code_of engines engine,
+            is_pasted  = trimmed pasted ≠ "",
+            is_leaving = is_cancelling engines engine
+  _, _, _, _, _  ↦ []
+
+next : Bool → Weight
+  True   ↦ Primary
+  False  ↦ Secondary
+
+instruction : EngineId × Maybe Text × Maybe Text × Bool → Text
+  _, url, Some _, _           ↦ (url ▷ (Some link ↦ code_page link; None ↦ None)) ▷ (
+      Some place ↦ "Enter this code at " ⧺ place ⧺ ".";
+      None       ↦ "Enter this code on the sign-in page.")
+  engine, Some _, None, True  ↦
+      "Approve " ⧺ display_name engine ⧺ " in your browser, then paste the code it gives you."
+  engine, Some _, None, _     ↦ "Approve " ⧺ display_name engine ⧺ " in your browser to finish."
+  engine, None, None, _       ↦ "Waiting for " ⧺ display_name engine ⧺ "…"
+
+code_page : Text → Maybe Text
+  url ↦ without_start url "https://" ▷ (
+      Some place ↦ holds place "?" ∨ holds place "#" ▷ (True ↦ None; False ↦ Some place);
+      None       ↦ None)
+
+digits : Tones × Text → Element Message
+  t, code ↦ box (frame {width = full, gap = Pixels 4.0, align = Centred, pack = AtMiddle})
+      (map letters (letter ↦ digit t letter (#letters > 9 ▷ (True ↦ 25.0; False ↦ 38.0))))
+      where letters = characters code
+
+digit : Tones × Char × F64 → Element Message
+  t, '-', _         ↦ box
+      (frame {width = Pixels 12.0, height = Pixels 44.0, align = Centred, pack = AtMiddle})
+      [phrase "-" ((mono 20.0 24.0) {weight = Some 500})]
+  t, letter, width  ↦ (box
+      (frame {width = Pixels width, height = Pixels 44.0, align = Centred, pack = AtMiddle})
+      [
+          phrase (from_characters [letter]) ((mono 20.0 24.0) {weight = Some 500}),
+          behind (edging t middle)])
+      {look = well t middle}
+
+described_code : Text × Bool → Text
+  url, takes_code ↦
+      instruction Codex (Some url) (takes_code ▷ (True ↦ None; False ↦ Some "A")) takes_code
+
+test described_code from "editor-settings src/settings/engine_view.rs"
+  ("https://chatgpt.com/device", False)      ↦ "Enter this code at chatgpt.com/device."
+  ("https://chatgpt.com/device?a=1", False)  ↦ "Enter this code on the sign-in page."
+  ("https://chatgpt.com/device", True)       ↦
+      "Approve ChatGPT in your browser, then paste the code it gives you."

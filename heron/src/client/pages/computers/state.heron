@@ -65,7 +65,7 @@ standing_of : ComputersState × Computer → Standing
       (_, Contact (Some False) _ _) ↦ Offline;
       (_, Contact None _ _)         ↦ Connecting)
 
-attic = Computer "attic" "Attic" (Direct (Place "127.0.0.1:1" "f"))
+attic = Computer "attic" "Attic" (Direct (Place "127.0.0.1:1" "f")) False
 
 after : List ComputersMessage → Standing × ℤ
   messages ↦ fold messages (opened first no_book) ((state, errands), message ↦

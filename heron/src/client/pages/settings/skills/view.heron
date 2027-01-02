@@ -1,0 +1,44 @@
+gives sections
+
+use client/pages/pages (Page)
+use client/pages/settings/controls (say, gear_of, told_problem)
+use client/pages/settings/glyphs as glyphs
+use client/pages/settings/kit (Weight, Face, Line, actions, button, note, switch)
+use client/pages/settings/loading (arrived, Load)
+use client/pages/settings/searching (Row, Section, rows, setting)
+use client/pages/settings/skills/state (SkillsMessage, Skills, Installed)
+use client/pages/settings/state (SettingsMessage)
+use client/state (State, Message)
+use client/theme (Tones)
+use element (Element)
+use std/data/list (any)
+
+sections : Tones × State → List (Section (Element Message))
+  t, state ↦ [(rows "Skills" (map installed (one ↦ skill_row t state one) ⧺ standing ⧺ refused)) {
+      action = Some
+          (button t "manage skills" Primary (Words "Open Marketplace") True (Visited Marketplace))}]
+      where skills    = state.pages.settings.skills,
+            installed = arrived skills.catalog,
+            standing  = skills.trouble ▷ (
+                Some why ↦ [
+                    Beside (told_problem t state why []),
+                    Beside
+                        (button t "retry skills" Quiet (Words "Try again") True
+                            (say (InSkills Listing)))];
+                None     ↦ installed ▷ (
+                    [] ↦ [Beside (note t (skills.catalog ▷ (
+                        Arrived _ ↦ "No skills installed.";
+                        _         ↦ "Loading skills…")))];
+                    _  ↦ [])),
+            refused   = skills.refused ▷ (
+                Some why ↦ [Beside (told_problem t state why [])];
+                None     ↦ [])
+
+skill_row : Tones × State × Installed → Row (Element Message)
+  t, state, skill ↦ setting skill.name ""
+      (actions [
+          switch t ("skill " ⧺ skill.id) skill.is_enabled (¬ is_pending)
+              (say (InSkills (Switching skill.id (¬ skill.is_enabled)))),
+          gear_of t state ("skill options " ⧺ skill.id) [Choice "Open Marketplace" glyphs.file_text
+              False (Visited Marketplace)]])
+      where is_pending = any state.pages.settings.skills.pending (one ↦ one = skill.id)
