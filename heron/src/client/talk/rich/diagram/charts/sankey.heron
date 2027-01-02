@@ -1,0 +1,135 @@
+gives sankey_in
+
+use client/talk/rich/amounts (exact)
+use client/talk/rich/diagram/charts/reading (number)
+use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/graph/depths (depth_in, depths)
+use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, ranging)
+use client/talk/rich/diagram/source (Unread, headed, parted, sheeted, unquoted)
+use geometry (Point, Rect)
+use std/data/list (flat_map, item, numbered, range, sorted_by, unique_by)
+use std/data/map (Map, empty, find, map_from, put)
+use std/number/float (maximum, minimum)
+use std/number/integer (larger)
+use vector/path (Command)
+
+Flow  = Flow {from : Text, until : Text, value : F64}
+Stand = Stand {name : Text, rank : ℤ, total : F64, ink : Ink, y : F64, height : F64}
+
+tall = 360.0
+post = 10.0
+font = 14.0
+
+palette : List Text = [
+    "#4e79a7", "#f28e2c", "#e15759", "#76b7b2", "#59a14f", "#edc949", "#af7aa1", "#ff9da7",
+    "#9c755f", "#bab0ab"]
+
+sankey_in : Text → Scene ✗ Unread
+  text ↦ flat_map (sheeted text) flow_in ▷ ([] ✗ Unread; flows ↦ drawn flows)
+
+flow_in : Text → List Flow
+  line ↦ parted line ',' ▷ (
+      from ∷ until ∷ value ∷ _ ↦ headed line "sankey" ▷ (
+          True  ↦ [];
+          False ↦ [Flow (unquoted from) (unquoted until) (number value ▷ (
+              Some found ↦ maximum 0.0 found;
+              None       ↦ 1.0))]);
+      _                        ↦ [])
+
+gap_in : ℤ → F64
+  many ↦ minimum 12.0 (tall / float (2 * larger many 1))
+
+gaps_in : ℤ → F64
+  many ↦ gap_in many * float (larger (many - 1) 0)
+
+row_of : F64 → F64
+  height ↦ maximum height (font * 2.7)
+
+drawn : List Flow → Scene
+  flows ↦ Scene wide high
+      (map stands (stand ↦
+              Slab (Rect (x_of stand.rank) stand.y post stand.height) 0.0 (Some stand.ink) None)
+          ⧺ flat_map (numbered flows) (n, flow ↦ flow.value > 0.0 ▷ (
+              True  ↦ [ribbon (x_of (depth_in ranks flow.from) + post, height_at starts n)
+                  (x_of (depth_in ranks flow.until), height_at ends n) (flow.value * size)
+                  (ink_of flow.from) (ink_of flow.until)];
+              False ↦ [])) ⧺ flat_map stands (stand ↦ told stand step deepest))
+      where names    = unique_by (flat_map flows (flow ↦ [flow.from, flow.until])) (name ↦ name),
+            ranks    = depths names (map flows (flow ↦ (flow.from, flow.until))),
+            deepest  = fold names 0 (most, name ↦ larger most (depth_in ranks name)),
+            wide     = ranging (560.0 + 25.0 * float (larger (deepest - 1) 0)) 560.0 640.0,
+            step     = deepest > 0 ▷ (
+                True  ↦ maximum 0.0 ((wide - post * float (deepest + 1)) / float deepest);
+                False ↦ 0.0),
+            x_of     = (rank ↦ float rank * (post + step)),
+            total_of = (name ↦
+                maximum (summed flows (flow ↦ flow.from = name))
+                        (summed flows (flow ↦ flow.until = name))
+                    ▷ (sum ↦ sum > 0.0 ▷ (True ↦ sum; False ↦ 1.0))),
+            unplaced = map (numbered names) (n, name ↦
+                Stand name (depth_in ranks name) (total_of name) (painted n) 0.0 0.0),
+            bare     = map (range 0 deepest) (rank ↦ keep unplaced (stand ↦ stand.rank = rank)),
+            size     = fold bare None (least, column ↦ column ▷ (
+                    [] ↦ least;
+                    _  ↦ (tall - gaps_in (#column))
+                            / fold column 0.0 (sum, stand ↦ sum + stand.total)
+                        ▷ (fit ↦ Some (least ▷ (Some low ↦ minimum low fit; None ↦ fit)))))
+                ▷ (Some fit ↦ fit; None ↦ 1.0),
+            columns  = map bare (column ↦ map column (stand ↦ stand {height = stand.total * size})),
+            high     = fold columns tall (most, column ↦ maximum most (stacked column)),
+            stands   = flat_map columns (column ↦
+                fold column ([], (high - stacked column) / 2.0) ((done, top), stand ↦
+                    row_of stand.height ▷ (row ↦ (
+                    done ⧺ [stand {y = top + (row - stand.height) / 2.0}],
+                    top + row + gap_in (#column))))
+                ▷ ((done, _) ↦ done)),
+            by_name  = map_from (map stands (stand ↦ (stand.name, stand))),
+            y_of     = (name ↦ find by_name name ▷ (Some stand ↦ stand.y; None ↦ 0.0)),
+            ink_of   = (name ↦ find by_name name ▷ (Some stand ↦ stand.ink; None ↦ Node)),
+            starts   = docked flows names size y_of (flow ↦ flow.from) (flow ↦ flow.until),
+            ends     = docked flows names size y_of (flow ↦ flow.until) (flow ↦ flow.from)
+
+ribbon : Point × Point × F64 × Ink × Ink → Shape
+  (left, from), (right, until), width, first, second ↦ (left + right) / 2.0 ▷ (middle ↦
+      Trail [Move (left, from), Cubic (middle, from) (middle, until) (right, until)] None
+          (Some (Stroke (Blend (Faded first 0.5) (Faded second 0.5)) width [])))
+
+told : Stand × F64 × ℤ → List Shape
+  stand, step, deepest ↦ float stand.rank * (post + step) ▷ (x ↦ stand.rank = 0 ▷ (
+      True  ↦ beside stand (post + 6.0) Starting;
+      False ↦ beside stand
+          (x
+              - (stand.rank < deepest ▷ (
+                  True  ↦ ranging ((post + step) * 0.2) 6.0 (font * 3.0);
+                  False ↦ 6.0)))
+          Ending))
+
+beside : Stand × F64 × Anchor → List Shape
+  stand, x, anchor ↦ stand.y + stand.height / 2.0 - font * 0.4 ▷ (y ↦ [
+      Word stand.name (x, y) anchor font Plain 400,
+      Word (exact (floor (stand.total * 100.0 + 0.5) / 100.0)) (x, y + font * 1.15) anchor font
+          Plain 400])
+
+stacked : List Stand → F64
+  column ↦ fold column (gaps_in (#column)) (sum, stand ↦ sum + row_of stand.height)
+
+summed : List Flow × (Flow → Bool) → F64
+  flows, picks ↦ fold (keep flows picks) 0.0 (sum, flow ↦ sum + flow.value)
+
+height_at : Map ℤ F64 × ℤ → F64
+  heights, n ↦ find heights n ▷ (Some y ↦ y; None ↦ 0.0)
+
+docked : List Flow × List Text × F64 × (Text → F64) × (Flow → Text) × (Flow → Text) → Map ℤ F64
+  flows, names, size, y_of, end, other ↦ fold names empty (docks, name ↦
+      fold
+          (sorted_by (keep (numbered flows) (_, flow ↦ end flow = name)) ((_, a), (_, b) ↦
+              y_of (other a) ≤ y_of (other b)))
+          (docks, y_of name)
+          ((done, top), (n, flow) ↦
+              (put done n (top + flow.value * size / 2.0), top + flow.value * size))
+      ▷ ((done, _) ↦ done))
+
+painted : ℤ → Ink
+  n ↦ item palette (n mod 10) ▷ (
+      Some hex ↦ ink_in hex ▷ (Some ink ↦ ink; None ↦ Node);
+      None     ↦ Node)

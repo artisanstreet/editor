@@ -1,0 +1,27 @@
+gives depths, depth_in
+
+use std/data/map (Map, changed, empty, find, map_from)
+use std/number/integer (larger)
+
+depths : List Text × List (Text × Text) → Map Text ℤ
+  names, ties ↦ deepened (map_from (map names (name ↦ (name, 0)))) ties (#names)
+
+deepened : Map Text ℤ × List (Text × Text) × ℤ → Map Text ℤ
+  shrinks _, _, turns ↦ larger turns 0
+  found, ties, turns  ↦ fold ties found (now, (from, until) ↦
+          changed now until 0 (depth ↦ larger depth (depth_in now from + 1)))
+      ▷ (next ↦ next = found ▷ (
+          True  ↦ found;
+          False ↦ turns > 0 ▷ (True ↦ deepened next ties (turns - 1); False ↦ empty)))
+
+depth_in : Map Text ℤ × Text → ℤ
+  found, name ↦ find found name ▷ (Some depth ↦ depth; None ↦ 0)
+
+steps_to : List (Text × Text) × Text → ℤ
+  ties, name ↦ depth_in (depths ["a", "b", "c", "d"] ties) name
+
+test steps_to from "the longest way from a start, and nothing for a circle, by hand"
+  ([("a", "b"), ("b", "c"), ("a", "c"), ("c", "d")], "d")  ↦ 3
+  ([("c", "d"), ("b", "c"), ("a", "b")], "d")              ↦ 3
+  ([("a", "b"), ("b", "a")], "b")                          ↦ 0
+  ([], "a")  ↦ 0

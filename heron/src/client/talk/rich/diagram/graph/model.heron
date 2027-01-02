@@ -42,7 +42,7 @@ Group  = Group {
     way : Maybe Way,
     dress : Dress}
 Note   = Note {target : Text, label : Text, is_left : Bool}
-Kind   = Flow ⊎ State ⊎ Class ⊎ Entity ⊎ Requirement
+Kind   = Flow ⊎ State ⊎ Class ⊎ Entity ⊎ Requirement ⊎ Grid ⊎ Board
 Graph  = Graph {
     kind : Kind,
     way : Way,

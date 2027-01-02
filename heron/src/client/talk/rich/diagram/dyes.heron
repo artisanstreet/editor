@@ -1,4 +1,4 @@
-gives ink_in, dress_in, styled
+gives ink_in, dress_in, styled, pure_hue
 
 use client/talk/paints (Tint, tint_in)
 use client/talk/rich/diagram/graph/model (Dress, bare)
@@ -6,7 +6,7 @@ use client/talk/rich/diagram/scene (Ink)
 use client/talk/rich/diagram/source (calm, pieces)
 use std/data/list (flat_map)
 use std/data/map (Map, find, map_from)
-use std/number/float (read_float)
+use std/number/float (maximum, minimum, read_float)
 use std/text/text (split, trim, words, without_end)
 
 names : Map Text Text = map_from [
@@ -184,3 +184,9 @@ sized : Text → Maybe F64
   text ↦ read_float (without_end (trim text) "px" ▷ (Some rest ↦ rest; None ↦ trim text)) ▷ (
       size ↦ Some size;
       ✗ _  ↦ None)
+
+pure_hue : ℤ × F64 → Ink
+  hue, light ↦ Own (lane 0) (lane 8) (lane 4) 1.0
+      where lane = (from ↦
+                float ((from * 30 + hue) mod 360) / 30.0 ▷ (k ↦
+                light - (1.0 - light) * maximum (-1.0) (minimum (minimum (k - 3.0) (9.0 - k)) 1.0)))

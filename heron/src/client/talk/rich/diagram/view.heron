@@ -49,9 +49,18 @@ outlined : Tones × List Command × Maybe Stroke → List Mark
   t, path, edge ↦ edge ▷ (
       None                           ↦ [];
       Some (Stroke ink width [])     ↦
-          [Traced path (Drawn (Pen width Dome Round)) (Solid (dyed t ink))];
+          [Traced path (Drawn (Pen width (ended ink) Round)) (painted t ink)];
       Some (Stroke ink width dashes) ↦
           [Traced path (Dashed (Pen width Butt Round) dashes) (Solid (dyed t ink))])
+
+ended : Ink → Cap
+  Blend _ _  ↦ Butt
+  _          ↦ Dome
+
+painted : Tones × Ink → Paint
+  t, Blend first second  ↦
+      Slope (0.0, 0.0) (1.0, 0.0) (Stop 0.0 (dyed t first)) (Stop 1.0 (dyed t second))
+  t, ink                 ↦ Solid (dyed t ink)
 
 shifted : List Command × Point → List Command
   path, (x, y) ↦ map path (command ↦ command ▷ (
@@ -96,4 +105,5 @@ dyed : Tones × Ink → Colour
       Canvas            ↦ t.background;
       Hue n             ↦ series t (n mod 8);
       Own red green blue alpha ↦ Srgba red green blue alpha;
+      Blend first _     ↦ dyed t first;
       Faded inner share ↦ veiled (dyed t inner) share)

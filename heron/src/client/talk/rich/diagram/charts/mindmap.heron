@@ -1,6 +1,6 @@
 gives mindmap_in
 
-use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/dyes (pure_hue)
 use client/talk/rich/diagram/graph/drawn (shaped)
 use client/talk/rich/diagram/graph/model (Box, Form, bare)
 use client/talk/rich/diagram/lettering (Words, measured)
@@ -149,18 +149,12 @@ shades_of : Maybe ℤ → Shades
           (tinted rules at))
 
 tinted : List (ℤ × F64) × ℤ → Ink
-  all, at ↦ drop_to all at ▷ ((hue, light) ∷ _ ↦ own hue (light / 100.0); [] ↦ Node)
+  all, at ↦ drop_to all at ▷ ((hue, light) ∷ _ ↦ pure_hue hue (light / 100.0); [] ↦ Node)
 
 drop_to : List (ℤ × F64) × ℤ → List (ℤ × F64)
   shrinks all, _ ↦ #all
   _ ∷ rest, at  ↦ drop_to rest (at - 1)   when at > 0
   all, _        ↦ all
-
-own : ℤ × F64 → Ink
-  hue, light ↦ Own (lane 0) (lane 8) (lane 4) 1.0
-      where lane = (from ↦
-                float ((from * 30 + hue) mod 360) / 30.0 ▷ (k ↦
-                light - (1.0 - light) * maximum (-1.0) (minimum (minimum (k - 3.0) (9.0 - k)) 1.0)))
 
 branch : Place → List Shape
   place ↦ place.from ▷ (

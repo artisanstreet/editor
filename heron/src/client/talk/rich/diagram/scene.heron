@@ -19,6 +19,7 @@ Ink    = Node
        ⊎ Hue ℤ
        ⊎ Own {red : F64, green : F64, blue : F64, alpha : F64}
        ⊎ Faded Ink F64
+       ⊎ Blend Ink Ink
 Stroke = Stroke {ink : Ink, width : F64, dashes : List F64}
 Anchor = Starting ⊎ Middle ⊎ Ending
 Shape  = Slab {place : Rect, radius : F64, fill : Maybe Ink, edge : Maybe Stroke}
@@ -99,10 +100,10 @@ folded : Rect → List Shape
       where right   = x + wide,
             fold_by = minimum 11.2 (minimum wide tall * 0.3)
 
-framed : List Shape × F64 × F64 → Scene
-  shapes, beside, above ↦ extent shapes ▷ (bounds ↦
-      Scene (bounds.width + 2.0 * beside) (bounds.height + 2.0 * above)
-          (moved shapes (beside - bounds.x) (above - bounds.y)))
+framed : List Shape × Point × Point → Scene
+  shapes, (left, top), (right, low) ↦ extent shapes ▷ (bounds ↦
+      Scene (left + bounds.width + right) (top + bounds.height + low)
+          (moved shapes (left - bounds.x) (top - bounds.y)))
 
 ranging : F64 × F64 × F64 → F64
   x, low, high ↦ maximum low (minimum high x)

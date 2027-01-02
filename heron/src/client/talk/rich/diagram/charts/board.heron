@@ -1,0 +1,68 @@
+gives board_in
+
+use client/talk/rich/diagram/graph/drawn as drawn
+use client/talk/rich/diagram/graph/flow (box_in)
+use client/talk/rich/diagram/graph/model (Box, Form, Group, Kind, bare)
+use client/talk/rich/diagram/graph/places (Room, Seat, seat_of)
+use client/talk/rich/diagram/lettering (Words, measured)
+use client/talk/rich/diagram/scene (Scene, Shape, framed)
+use client/talk/rich/diagram/source (Unread, indented)
+use geometry (Rect)
+use std/data/list (drop_while, flat_map, take_while)
+use std/number/float (maximum)
+use std/text/text (lower, replace, split_once, starts_with, trim)
+
+Column = Column {title : Text, cards : List Text}
+
+card_gap   = 6.3
+column_gap = 4.2
+inset      = 8.0
+
+board_in : Text → Scene ✗ Unread
+  text ↦ keep (indented text) (_, line ↦ ¬ starts_with (lower line) "kanban") ▷ (
+      []                   ✗ Unread;
+      (base, title) ∷ rest ↦
+          scene_of (keep (columns_in ((base, title) ∷ rest) base) (column ↦ column.cards ≠ [])))
+
+columns_in : List (ℤ × Text) × ℤ → List Column
+  trust finishes
+  [], _                    ↦ []
+  (_, title) ∷ rest, base  ↦ Column (titled title)
+          (map (take_while rest (indent, _ ↦ indent > base)) (_, line ↦ carded line))
+      ∷ columns_in (drop_while rest (indent, _ ↦ indent > base)) base
+
+titled : Text → Text
+  text ↦ box_in text ▷ ((_, Some label, _) ↦ label; _ ↦ text)
+
+carded : Text → Text
+  line ↦ split_once line "@{" ▷ (
+      None              ↦ titled line;
+      Some (card, rest) ↦ trim (replace rest "}" "") ▷ (
+          ""   ↦ titled (trim card);
+          told ↦ titled (trim card) ⧺ "\n" ⧺ told))
+
+scene_of : List Column → Scene
+  columns ↦ framed
+      (fold columns ([], 0.0) ((done, x), column ↦
+              stood column x ▷ ((shapes, width) ↦ (done ⧺ shapes, x + width + column_gap)))
+          ▷ ((shapes, _) ↦ shapes))
+      (8.0, 8.0) (14.0, 14.0)
+
+stood : Column × F64 → List Shape × F64
+  Column title cards, x ↦ (
+      drawn.roomed Board
+              (Room (Group title title None [] None bare) words
+                  (Rect x 0.0 (inner + 2.0 * inset) (low + inset)))
+              14.0 ⧺ flat_map stacked (seat ↦ drawn.seated Board seat 14.0),
+      inner + 2.0 * inset)
+      where words          = measured title 16.0,
+            seats          = map cards (card ↦ seat_of Board (Box card card Square bare)),
+            inner          = fold seats words.width (most, seat ↦ maximum most seat.place.width),
+            top            = maximum inset (words.height + 4.0),
+            (stacked, end) = fold seats ([], top) ((done, y), seat ↦ (
+                done
+                    ⧺ [seat {
+                        place =
+                            seat.place {x = x + inset + (inner - seat.place.width) / 2.0, y = y}}],
+                y + seat.place.height + card_gap)),
+            low            = end - card_gap

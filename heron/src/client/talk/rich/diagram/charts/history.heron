@@ -23,7 +23,8 @@ lane_gap = 72.0
 
 history_in : Text → Scene ✗ Unread
   text ↦ framed
-      (drawn (fold (sheeted text) (History [] [Branch "main" 0.0] empty "main") read_line)) 6.0 6.0
+      (drawn (fold (sheeted text) (History [] [Branch "main" 0.0] empty "main") read_line))
+      (6.0, 6.0) (6.0, 6.0)
 
 read_line : History × Text → History
   past, line ↦

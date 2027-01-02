@@ -1,4 +1,4 @@
-gives scene_of, shaped
+gives scene_of, shaped, seated, roomed, threaded, tagged
 
 use client/talk/rich/diagram/graph/model (
     Box, Dress, Form, Graph, Group, Kind, Link, Note, Tip, Weight)
@@ -17,10 +17,8 @@ use std/number/float (magnitude, maximum, minimum)
 use std/text/text (trim)
 use vector/path (Command)
 
-margin = 8.0
-
 scene_of : Graph → Scene
-  graph ↦ framed shapes margin margin
+  graph ↦ framed shapes (8.0, 8.0) (16.0, 16.0)
       where (floor, spacing) = floor_of graph,
             routes           = routed graph floor spacing,
             size             = graph.kind = State ▷ (True ↦ 11.9; False ↦ 14.0),

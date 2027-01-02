@@ -52,7 +52,7 @@ staged : Script → Scene
           ⧺ flat_map (keep play.frames (frame ↦ frame.word ≠ "rect")) framed_part ⧺ play.notes
           ⧺ play.lines ⧺ flat_map script.actors (actor ↦ actor_box lanes actor tall 0.0)
           ⧺ flat_map script.actors (actor ↦ actor_box lanes actor tall floor))
-      50.0 10.5
+      (50.0, 10.0) (50.0, 11.0)
       where lanes = lanes_of script,
             tall  = fold script.actors 65.0 (most, actor ↦
                 maximum most ((said actor.label).height + 24.0)),

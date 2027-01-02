@@ -1,0 +1,39 @@
+gives calls_in
+
+use client/talk/rich/diagram/sequence/script (Actor, Script, Step)
+use client/talk/rich/diagram/source (Unread, calm, sheeted)
+use std/data/list (flat_map, unique_by)
+use std/text/text (split_once, starts_with, trim)
+
+Arrow = Arrow {sign : Text, is_dotted : Bool}
+
+arrows : List Arrow = [
+    Arrow "-->>" True,
+    Arrow "->>" False,
+    Arrow "-->" True,
+    Arrow "->" False,
+    Arrow "==>" False,
+    Arrow "=>" False]
+
+calls_in : Text → Script ✗ Unread
+  text ↦ flat_map (sheeted text) call_in ▷ (calls ↦
+      Script
+          (map (unique_by (flat_map calls (from, until, _, _ ↦ [from, until])) (name ↦ name))
+              (name ↦ Actor name name))
+          [] (map calls (from, until, label, is_dotted ↦ Message from until label is_dotted False)))
+
+call_in : Text → List (Text × Text × Text × Bool)
+  line ↦ starts_with (calm line) "zenuml" ∨ starts_with (calm line) "title" ▷ (
+      True  ↦ [];
+      False ↦ fold arrows [] (found, arrow ↦ found ▷ (
+          [] ↦ split_once line arrow.sign ▷ (
+              Some (from, rest) ↦ split_once (rest ⧺ ":") ":" ▷ (
+                  Some (until, _) ↦ trim from = "" ∨ trim until = "" ▷ (
+                      True  ↦ [];
+                      False ↦ [(trim from, trim until, said_in rest, arrow.is_dotted)]);
+                  None            ↦ []);
+              None              ↦ []);
+          _  ↦ found)))
+
+said_in : Text → Text
+  rest ↦ split_once rest ":" ▷ (Some (_, label) ↦ trim label; None ↦ "")
