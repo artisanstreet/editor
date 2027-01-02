@@ -37,7 +37,7 @@ lines : Tones × State × List Row → List (Element Message)
 block : Tones × State × Row → Element Message
   t, state, Row key _ shown ↦ shown ▷ (
       Pictured hash          ↦ pictured t state.album hash;
-      Prompted text pictures ↦ prompt t state.album text pictures;
+      Prompted text pictures ↦ prompt t state key text pictures;
       Replied text           ↦ prose t state.copied key text;
       Headed turn title fold ↦ heading t turn title fold;
       Acted kind words       ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
@@ -54,12 +54,13 @@ block : Tones × State × Row → Element Message
 muted : Tones → Lettering
   t ↦ words.within words.prose t.muted
 
-prompt : Tones × Album × Text × List Text → Element Message
-  t, album, text, pictures ↦ box (column {width = full, align = Trailing})
-      ((pictures ▷ ([] ↦ []; _ ↦ [attached t album text pictures]))
+prompt : Tones × State × Text × Text × List Text → Element Message
+  t, state, key, text, pictures ↦ box (column {width = full, align = Trailing})
+      ((pictures ▷ ([] ↦ []; _ ↦ [attached t state.album text pictures]))
           ⧺ (text = "" ∧ pictures ≠ [] ▷ (
               True  ↦ [];
-              False ↦ [speech t (column {most_width = Pixels 576.0}) [phrase text words.prose]])))
+              False ↦
+                  [speech t (column {most_width = Pixels 576.0}) [prose t state.copied key text]])))
 
 speech : Tones × Frame × List (Element Message) → Element Message
   t, place, children ↦ box (frame {width = full, pack = AtEnd}) [box
