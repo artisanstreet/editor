@@ -40,7 +40,7 @@ known : Entities × Text → Entities
   found, text ↦ found {
       graph = found.graph {
           boxes = noted found.graph.boxes (name_of text) (box_in text ▷ ((_, said, _) ↦ said)) None
-              Square}}
+              Curved}}
 
 relation : Text → Maybe Link
   line ↦ pieces line ":" ▷ ((ends, said) ↦ (split_once ends "--", split_once ends "..") ▷ (

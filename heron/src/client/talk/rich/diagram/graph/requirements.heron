@@ -1,6 +1,6 @@
 gives requirements_in
 
-use client/talk/rich/diagram/graph/blocks (Entry, compartments, entries_in)
+use client/talk/rich/diagram/graph/blocks (Entry, entries_in)
 use client/talk/rich/diagram/graph/model (
     Form, Graph, Kind, Link, Tip, Way, Weight, blank, linked, noted, way_in)
 use client/talk/rich/diagram/source (Unread, calm, headed, pieces, unquoted)
@@ -15,9 +15,8 @@ read_entry : Graph × Entry → Graph
           Some (kind, name) ↦ graph {
               boxes = noted graph.boxes (unquoted name)
                   (Some
-                      (compartments [
-                          ["<<" ⧺ kind_name kind ⧺ ">>", unquoted name],
-                          map body trait_of]))
+                      (join (["<<" ⧺ kind_name kind ⧺ ">>", unquoted name] ⧺ map body trait_of)
+                          "\n"))
                   None Square};
           None              ↦ graph);
       Single line     ↦ headed line "requirementdiagram" ▷ (
@@ -43,9 +42,9 @@ relation : Text → Maybe Link
 
 tied : Text × Text × Text → Link
   from, said, until ↦ (linked (unquoted from) (unquoted until) (Some ("<<" ⧺ calm said ⧺ ">>"))) {
-      start = calm said = "contains" ▷ (True ↦ Arrow; False ↦ Blunt),
+      start = calm said = "contains" ▷ (True ↦ Ringed; False ↦ Blunt),
       end = calm said = "contains" ▷ (True ↦ Blunt; False ↦ Arrow),
-      weight = Dotted}
+      weight = calm said = "contains" ▷ (True ↦ Usual; False ↦ Dotted)}
 
 kind_name : Text → Text
   kind ↦ calm kind ▷ (

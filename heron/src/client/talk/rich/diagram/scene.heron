@@ -1,5 +1,5 @@
-gives Ink ⊎, Toning ⊎, Stroke ⊎, Anchor ⊎, Shape ⊎, Scene ⊎, moved, scaled, framed, lettered,
-    folded, line, thin, plated, disc, said, ranging, extent, swung
+gives Ink ⊎, Toning ⊎, Stroke ⊎, Anchor ⊎, Shape ⊎, Scene ⊎, moved, scaled, framed, framed_around,
+    lettered, folded, line, thin, plated, disc, said, ranging, extent, swung
 
 use client/talk/rich/diagram/lettering (Words, is_divider, span_of_text)
 use geometry (Point, Rect)
@@ -111,7 +111,10 @@ folded : Rect → List Shape
             fold_by = minimum 11.2 (minimum wide tall * 0.3)
 
 framed : List Shape × Point × Point → Scene
-  shapes, (left, top), (right, low) ↦ extent shapes ▷ (bounds ↦
+  shapes, from, until ↦ framed_around shapes shapes from until
+
+framed_around : List Shape × List Shape × Point × Point → Scene
+  shapes, seen, (left, top), (right, low) ↦ extent seen ▷ (bounds ↦
       Scene (left + bounds.width + right) (top + bounds.height + low)
           (moved shapes (left - bounds.x) (top - bounds.y)))
 
