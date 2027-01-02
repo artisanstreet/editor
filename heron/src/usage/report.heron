@@ -231,16 +231,21 @@ tokens_told : ℤ × List EngineId × List Bucket × ℤ → Text
 
 totals_told : Totals → Text
   total ↦ "Total: " ⧺ summary total ⧺ "."
-      ⧺ (input > 0 ▷ (
-          True  ↦ " " ⧺ decimal (tenths / 10) ⧺ "." ⧺ decimal (tenths mod 10)
-              ⧺ "% of the input came from cache.";
-          False ↦ ""))
+      ⧺ cache_told total.cached (total.input + total.written + total.cached)
       ⧺ (total.priced > 0 ▷ (
           True  ↦ " The harnesses priced " ⧺ counted_words total.priced "run" ⧺ " at $"
               ⧺ dollars total.cost ⧺ ".";
           False ↦ ""))
-      where input  = total.input + total.written + total.cached,
-            tenths = (total.cached * 1000 + input / 2) / input
+
+cache_told : ℤ × ℤ → Text
+  cached, input  ↦ (cached * 1000 + input / 2) / input ▷ (tenths ↦
+      " " ⧺ decimal (tenths / 10) ⧺ "." ⧺ decimal (tenths mod 10)
+          ⧺ "% of the input came from cache.")
+      when input > 0
+  _, _           ↦ ""
+
+law cache_told
+  ∀ cached : ℤ. cache_told cached 0 = ""
 
 named_told : List Bucket × List EngineId × (Bucket → Text) → Text
   rows, _, name_of ↦ join
