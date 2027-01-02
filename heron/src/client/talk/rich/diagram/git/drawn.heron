@@ -1,0 +1,242 @@
+gives history_in
+
+use client/talk/rich/diagram/git/history (Branch, Commit, History, Kind, Way, history_of)
+use client/talk/rich/diagram/lettering (span_of_text)
+use client/talk/rich/diagram/paths (arced, straight)
+use client/talk/rich/diagram/scene (
+    Anchor, Ink, Scene, Shape, Stroke, disc, extent, line, moved, thin)
+use client/talk/rich/diagram/source (Unread)
+use geometry (Point, Rect)
+use std/data/list (any, every, find_first, first, flat_map, numbered, sorted_by)
+use std/number/float (magnitude, maximum, minimum)
+use std/number/integer (hex)
+use std/text/text (pad_start)
+use vector/path (Command)
+
+Lane = Lane {name : Text, at : F64, hue : ℤ}
+Spot = Spot {n : ℤ, commit : Commit, along : F64, at : Point, hue : ℤ}
+
+step = 42.0
+
+pad = 6.0
+
+white : Ink = Own 1.0 1.0 1.0 1.0
+
+history_in : Text → Scene ✗ Unread
+  text ↦ drawn (history_of text)
+
+lanes_of : History → List Lane
+  past ↦ fold (numbered (sorted_by past.branches (a, b ↦ a.order ≤ b.order))) ([], 0.0)
+          ((done, at), (n, branch) ↦ (
+              done ⧺ [Lane branch.name at n],
+              at + 72.0
+                  + (past.way = Across ▷ (
+                      True  ↦ 0.0;
+                      False ↦ span_of_text branch.name 14.0 / 2.0))))
+      ▷ ((done, _) ↦ done)
+
+spots_of : History × List Lane → List Spot
+  past, lanes ↦ map (numbered past.commits) (n, commit ↦
+      (find_first lanes (lane ↦ lane.name = commit.branch) ▷ (
+              Some lane ↦ (lane.at, lane.hue);
+              None      ↦ (0.0, 0)))
+          ▷ ((across, hue) ↦ past.way ▷ (
+              Across   ↦ float n * step ▷ (along ↦ Spot n commit along (along + 8.0, across) hue);
+              Downward ↦
+                  24.0 + float n * step ▷ (along ↦ Spot n commit along (across, along + 8.0) hue);
+              Upward   ↦ 24.0 + float (#past.commits - 1 - n) * step ▷ (along ↦
+                  Spot n commit along (across, along + 8.0) hue))))
+
+drawn : History → Scene
+  past ↦
+      lanes_of past ▷ (lanes ↦
+      spots_of past lanes ▷ (spots ↦
+      (past.way = Across ▷ (True ↦ 0.0; False ↦ 24.0)) + float (#past.commits) * step ▷ (end ↦
+      extent
+          (flat_map lanes (lane ↦ branched past.way lane end)
+              ⧺ flat_map spots (spot ↦ bounding past.way spot))
+      ▷ (bounds ↦
+          Scene (bounds.width + 2.0 * pad) (bounds.height + 2.0 * pad)
+              (moved
+                  (flat_map lanes (lane ↦ branched past.way lane end) ⧺ arrows past.way spots
+                      ⧺ flat_map spots bullet
+                      ⧺ flat_map spots (spot ↦ labelled past.way spot ⧺ tagged past.way spot))
+                  (pad - bounds.x) (pad - bounds.y))))))
+
+branched : Way × Lane × F64 → List Shape
+  way, Lane name at hue, end ↦
+      span_of_text name 14.0 ▷ (wide ↦
+      (way ▷ (
+          Across   ↦ (
+              (0.0, at),
+              (end, at),
+              (0.0 - wide - 43.0, at - 15.56),
+              (0.0 - wide - 34.0, at + 2.22));
+          Downward ↦
+              ((at, 24.0), (at, end), (at - wide / 2.0 - 8.0, 0.0), (at - wide / 2.0 - 4.0, 14.0));
+          Upward   ↦ (
+              (at, end),
+              (at, 24.0),
+              (at - wide / 2.0 - 8.0, end),
+              (at - wide / 2.0 - 4.0, end + 14.0))))
+      ▷ ((from, until, (x, y), text_at) ↦ [
+          Trail [Move from, Line until] None (Some (Stroke Wire 0.8 [2.0, 2.0])),
+          Slab (Rect x y (wide + 14.0) 24.56) 4.0 (Some (Hue hue)) None,
+          Word name text_at Starting 14.0 Plain 400]))
+
+arrows : Way × List Spot → List Shape
+  way, spots ↦ fold
+          (flat_map spots (spot ↦
+              map (numbered spot.commit.parents) (nth, parent ↦ (nth, parent, spot))))
+          ([], [])
+          ((done, lanes), (nth, parent, to) ↦ find_first spots (spot ↦ spot.n = parent) ▷ (
+              None      ↦ (done, lanes);
+              Some from ↦ path_of way from to (to.commit.is_merge ∧ nth > 0) spots lanes
+                  ▷ ((path, taken) ↦ (
+                      done
+                          ⧺ [Trail path None
+                              (line
+                                  (Hue (to.commit.is_merge ∧ nth > 0 ▷ (
+                                      True  ↦ from.hue;
+                                      False ↦ to.hue)))
+                                  6.0)],
+                      taken))))
+      ▷ ((done, _) ↦ done)
+
+path_of : Way × Spot × Spot × Bool × List Spot × List F64 → List Command × List F64
+  way, from, to, is_joining, spots, lanes ↦ (from.at, to.at) ▷ (((ax, ay), (bx, by)) ↦
+      is_crowded way from to spots ▷ (
+          True  ↦
+              lane_between (minimum ay by) (maximum ay by) lanes 0 ▷ ((level, some) ↦
+              lane_between (minimum ax bx) (maximum ax bx) some 0 ▷ ((upright, taken) ↦ (
+              arced
+                  (way = Across ▷ (
+                      True  ↦ [(ax, ay), (ax, level), (bx, level), (bx, by)];
+                      False ↦ [(ax, ay), (upright, ay), (upright, by), (bx, by)]))
+                  8.0,
+              taken)));
+          False ↦ (
+              magnitude (ax - bx) < 1.0e-6 ∨ magnitude (ay - by) < 1.0e-6 ▷ (
+                  True  ↦ straight [(ax, ay), (bx, by)];
+                  False ↦ arced
+                      [
+                          (ax, ay),
+                          (way = Across) = is_joining ▷ (True ↦ (bx, ay); False ↦ (ax, by)),
+                          (bx, by)]
+                      16.0),
+              lanes)))
+
+is_crowded : Way × Spot × Spot × List Spot → Bool
+  way, from, to, spots ↦
+      (from.at, to.at)
+      ▷ (((ax, ay), (bx, by)) ↦ way = Across ▷ (True ↦ ay < by; False ↦ ax < bx))
+      ▷ (is_rising ↦
+          (is_rising ▷ (True ↦ to.commit.branch; False ↦ from.commit.branch)) ▷ (branch ↦
+          any spots (spot ↦ spot.n > from.n ∧ spot.n < to.n ∧ spot.commit.branch = branch)))
+
+lane_between : F64 × F64 × List F64 × ℤ → F64 × List F64
+  shrinks _, _, _, depth ↦ 6 - depth
+  low, high, lanes, depth  ↦ low + magnitude (high - low) / 2.0 ▷ (middle ↦ depth > 5 ▷ (
+      True  ↦ (middle, lanes);
+      False ↦ every lanes (lane ↦ magnitude (lane - middle) ≥ 8.0) ▷ (
+          True  ↦ (middle, lanes ⧺ [middle]);
+          False ↦ lane_between low (high - magnitude (low - high) / 5.0) lanes (depth + 1))))
+
+bullet : Spot → List Shape
+  Spot _ commit _ (x, y) hue ↦
+      (commit.is_merge ▷ (True ↦ 7.5; False ↦ 8.0)) ▷ (radius ↦
+      disc (x, y) radius (Some (Hue hue)) (line (Hue hue) 1.0) ▷ (dot ↦ commit.kind ▷ (
+          Usual  ↦ [dot];
+          Strong ↦ [
+              Slab (Rect (x - 8.0) (y - 8.0) 16.0 16.0) 0.0 (Some (Hue (hue + 4)))
+                  (line (Hue (hue + 4)) 1.0),
+              Slab (Rect (x - 5.0) (y - 5.0) 10.0 10.0) 0.0 (Some Node) (line Node 1.0)];
+          Undone ↦ [
+              dot,
+              thin (x - 4.0, y - 4.0) (x + 4.0, y + 4.0) Node 2.5,
+              thin (x - 4.0, y + 4.0) (x + 4.0, y - 4.0) Node 2.5];
+          Joined ↦ [dot, disc (x, y) 5.0 (Some Node) (line Node 1.0)];
+          Picked ↦ [
+              dot,
+              disc (x - 2.5, y + 1.6) 2.2 (Some white) None,
+              disc (x + 2.5, y + 1.6) 2.2 (Some white) None,
+              thin (x + 2.5, y + 0.8) (x, y - 4.0) white 0.8,
+              thin (x - 2.5, y + 0.8) (x, y - 4.0) white 0.8])))
+
+name_of : Spot → Maybe Text
+  spot ↦ (spot.commit.name, spot.commit.is_merge ∨ spot.commit.kind = Picked) ▷ (
+      (Some name, _) ↦ Some name;
+      (None, True)   ↦ None;
+      (None, False)  ↦ Some
+          (decimal spot.n ⧺ "-"
+              ⧺ pad_start (hex (hash (spot.n, spot.commit.branch) mod 0x10000000)) 7 '0'))
+
+Sign = Sign {name : Text, back : Rect, at : Point, about : Point, shift : Point}
+
+sign_of : Way × Spot → Maybe Sign
+  way, spot ↦ name_of spot ▷ (
+      None      ↦ None;
+      Some name ↦ (span_of_text name 10.0, spot.at) ▷ ((wide, (x, y)) ↦ Some (way = Across ▷ (
+          True  ↦ Sign name (Rect (x - wide / 2.0 - 1.5) (y + 10.5) (wide + 3.0) 15.0)
+              (x - wide / 2.0, y + 20.0) (spot.along, y)
+              (-6.0 - (wide + 8.0) * 0.32, 8.0 + wide * 0.3);
+          False ↦ Sign name (Rect (x - wide - 16.0) (y - 10.0) (wide + 3.0) 15.0)
+              (x - wide - 12.0, y + 2.0) (x, y) (0.0, 0.0)))))
+
+labelled : Way × Spot → List Shape
+  way, spot ↦ sign_of way spot ▷ (
+      None ↦ [];
+      Some (Sign name back at (ax, ay) (across, down)) ↦ [Swung (-45.0) (ax + across, ay + down)
+          (moved [Slab back 0.0 (Some (Faded Soft 0.5)) None, Word name at Starting 10.0 Plain 400]
+              across down)])
+
+tagged : Way × Spot → List Shape
+  way, spot ↦ spot.commit.tags ▷ (
+      []   ↦ [];
+      tags ↦ fold tags 0.0 (most, tag ↦ maximum most (span_of_text tag 10.0)) ▷ (widest ↦
+          flat_map (numbered (reverse tags)) (n, tag ↦ way = Across ▷ (
+              True  ↦ flagged tag widest (float n * 16.0) spot;
+              False ↦ [Swung 45.0 (spot.at ▷ ((x, _) ↦ (x + 10.0, spot.along + 10.0)))
+                  (moved (hanging tag widest (spot.along + float n * 16.0) spot.at) 10.0 10.0)]))))
+
+flagged : Text × F64 × F64 × Spot → List Shape
+  tag, widest, up, spot ↦
+      spot.at ▷ ((x, y) ↦
+      (widest / 2.0, y - 16.0 - up) ▷ ((half, at) ↦ [
+      Trail
+          (straight [
+                  (spot.along - half - 1.5, at + 1.5),
+                  (spot.along - half - 1.5, at - 1.5),
+                  (x - half - 3.0, at - 7.5),
+                  (x + half + 3.0, at - 7.5),
+                  (x + half + 3.0, at + 7.5),
+                  (x - half - 3.0, at + 7.5)] ⧺ [Close])
+          (Some Node) (line Edge 1.0),
+      disc (spot.along - half + 1.5, at) 1.3 (Some Plain) None,
+      Word tag (x, y - 13.0 - up) Middle 10.0 Plain 400]))
+
+hanging : Text × F64 × F64 × Point → List Shape
+  tag, widest, at, (x, _) ↦ [
+      Trail
+          (straight [
+                  (x, at + 1.5),
+                  (x, at - 1.5),
+                  (x + 8.0, at - 7.5),
+                  (x + 11.0 + widest, at - 7.5),
+                  (x + 11.0 + widest, at + 7.5),
+                  (x + 8.0, at + 7.5)] ⧺ [Close])
+          (Some Node) (line Edge 1.0),
+      disc (x + 1.5, at) 1.3 (Some Plain) None,
+      Word tag (x + 6.0, at + 4.0) Starting 10.0 Plain 400]
+
+bounding : Way × Spot → List Shape
+  way, spot ↦ [disc spot.at (spot.commit.is_merge ▷ (True ↦ 7.5; False ↦ 8.0)) None None]
+      ⧺ (sign_of way spot ▷ (
+          None ↦ [];
+          Some (Sign _ back _ about (across, down)) ↦
+              [Swung (-45.0) about (moved [Slab back 0.0 None None] across down)]))
+      ⧺ (way = Across ▷ (
+          True  ↦ tagged way spot;
+          False ↦ map (tagged way spot) (shape ↦ shape ▷ (
+              Swung degrees _ inner ↦ Swung degrees (spot.at ▷ ((x, _) ↦ (x, spot.along))) inner;
+              other                 ↦ other))))
