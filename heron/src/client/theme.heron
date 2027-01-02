@@ -32,6 +32,7 @@ Tones = Tones {
     asking : Colour,
     parked : Colour,
     warning : Colour,
+    refusal : Colour,
     portrait : Colour}
 
 mode_in : Json × Bool → Mode
@@ -81,6 +82,7 @@ tones : Mode → Tones
       asking = Oklch 0.718 0.202 349.761 1.0,
       parked = Oklch 0.769 0.188 70.08 1.0,
       warning = Oklch 0.828 0.189 84.429 1.0,
+      refusal = Oklch 0.714 0.203 305.504 1.0,
       portrait = haze}
   Light  ↦ Tones {
       mode = Light,
@@ -104,6 +106,7 @@ tones : Mode → Tones
       asking = Oklch 0.592 0.249 0.584 1.0,
       parked = Oklch 0.769 0.188 70.08 1.0,
       warning = Oklch 0.473 0.137 46.201 1.0,
+      refusal = Oklch 0.558 0.288 302.321 1.0,
       portrait = haze}
 
 toward : Colour × Colour × F64 → Colour

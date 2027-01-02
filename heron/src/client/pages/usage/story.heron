@@ -1,4 +1,4 @@
-gives Story ⊎, Stretch ⊎, Series ⊎, Totals ⊎, story_of, cached_tenths, date_told, day_told,
+gives Story ⊎, Stretch ⊎, Series ⊎, Totals ⊎, story_of, cached_tenths, date_told, dated, day_told,
     month_told, stretch_told, hour_told
 
 use api/engine (EngineId)

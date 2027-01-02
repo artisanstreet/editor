@@ -32,6 +32,7 @@ use std/format/json (Json)
 use std/data/list (flat_map, any, find_first)
 use std/data/map (Map, empty, find, put)
 use std/data/map as maps
+use std/time/zone (Zone, utc)
 use text/spacing (trimmed)
 
 Place   = Reading Text ⊎ Starting ⊎ Visiting Page
@@ -71,6 +72,7 @@ State   = State {
     enlarged : Maybe Text,
     enclosures : Map Text (List Enclosure),
     tickets : ℤ,
+    zone : Zone,
     awaited : List Place,
     composer_height : F64}
 Message = Heard News
@@ -111,6 +113,7 @@ Message = Heard News
         ⊎ Followed Target
         ⊎ Enlarged (Maybe Text)
         ⊎ Redeveloped Text
+        ⊎ Zoned Zone
         ⊎ Composed F64
         ⊎ Attaching
         ⊎ Enclosing (List Origin)
@@ -119,7 +122,7 @@ Message = Heard News
         ⊎ Copied {key : Text, text : Text}
 
 first : State = State True nobody (Obj []) no_book Starting empty empty None Shut empty empty empty
-    None False "" [] None pages.first False 0 None None None no_album None empty 0 [] 0.0
+    None False "" [] None pages.first False 0 None None None no_album None empty 0 utc [] 0.0
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -244,6 +247,7 @@ taken : State × Message → State × List Errand
       ("", Some _)     ↦ (state, []);
       (text, Some ask) ↦ replied state ask (Typed text);
       (_, None)        ↦ launched state)
+  state, Zoned zone             ↦ (state {zone}, [])
   state, Composed height        ↦ (state {composer_height = height}, [])
   state, Attaching              ↦ (state, [PickAttachments])
   state, Enclosing origins      ↦ enclosing state origins

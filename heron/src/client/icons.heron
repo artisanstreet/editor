@@ -1,4 +1,4 @@
-gives icon, whole, archive, arrow_up, chevron_down, chevron_right, paperclip, user, claude, openai,
+gives icon, whole, archive, arrow_up, chevron_down, chevron_up, arrow_back_up, chevron_right, paperclip, user, claude, openai,
     device_laptop, edit, folder, search, shopping_bag, usage, copy, list_details, file_text,
     file_pencil, file_spark, file_x, file_search, world, world_search, brain, bot_id, messages,
     tool, target_arrow, info_circle, alert_circle, shield_lock, player_stop_filled, terminal, check,
@@ -59,6 +59,8 @@ use svg "client/svg/settings.svg" as settings
 use svg "client/svg/step-right.svg" as step_right
 use svg "client/svg/opencode.svg" as opencode
 use svg "client/svg/refresh.svg" as refresh
+use svg "client/svg/chevron-up.svg" as chevron_up
+use svg "client/svg/arrow-back-up.svg" as arrow_back_up
 use svg "client/svg/download.svg" as download
 use svg "client/svg/plug-connected.svg" as plug_connected
 use svg "client/svg/sparkles.svg" as sparkles

@@ -6,6 +6,7 @@ use client/forge/places (Noting, turned_to_host)
 use client/forge/joining (Joining, joined, owner_of)
 use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
+use client/pages/usage/errands (zone_here)
 use std/format/json (Json)
 use client/pages/pages as pages
 use client/pages/pages (Page)
@@ -66,6 +67,8 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
   folder, ae, errands, news ⇒
     owner ← owner_of folder
     ← post news (Owned owner)
+    zone  ← zone_here ()
+    ← post news (Zoned zone)
     ← preferences_in folder ▷ (
         found ⇒ post news (Preferred found);
         ✗ why ⇒ post news (Heard (Refused why)))

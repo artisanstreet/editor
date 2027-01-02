@@ -14,14 +14,18 @@ use client/state (State, Message)
 use client/talk/pictures (attached, pictured)
 use client/talk/prose (prose)
 use client/talk/requests (Permit, Exchange)
-use client/talk/turns (Row, Block, Fold, Ailment)
+use client/talk/turns (Row, Block, Fold, Origin)
+use client/talk/bulletins (Ailment, Recovery, diagnosed)
+use client/talk/cards (bulletin_card, lost_picture, retrial, slab)
+use client/models/menu (mark)
+use std/time/zone (Zone)
 use client/theme (Tones, raised)
 use client/words as words
 use colour (Colour)
 use element (Element, Mark, Paint, Lettering, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
-use item (ErrorKind, Decision)
+use item (Decision, Sender)
 use layout (Length, Sides, Align, Frame, frame, even, spaced)
 use std/data/list (flat_map)
 use std/data/map (Map, find)
@@ -37,31 +41,74 @@ lines : Tones × State × List Row → List (Element Message)
 
 block : Tones × State × Row → Element Message
   t, state, Row key _ shown ↦ shown ▷ (
-      Pictured hash          ↦ pictured t state.album hash;
-      Prompted text pictures ↦ prompt t state key text pictures;
-      Replied text           ↦ prose t state.copied key text;
-      Headed turn title fold ↦ heading t turn title fold;
-      Acted kind words       ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
-          icon (picture kind) 16.0 t.muted,
-          counted t words];
-      Ailing ailment         ↦ card t ailment;
-      Remarked text          ↦ marked t icons.info_circle text (words.within words.label t.muted);
-      Tidied is_ongoing      ↦ tidied t is_ongoing;
-      Waiting words          ↦
+      Pictured hash                 ↦ pictured t state.album hash;
+      Prompted text pictures origin ↦ prompt t state key text pictures origin;
+      Replied text                  ↦ prose t state.copied key text;
+      Headed turn title fold        ↦ heading t turn title fold;
+      Acted kind words              ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0})
+          [icon (picture kind) 16.0 t.muted, counted t words];
+      Ailing ailment                ↦ ailing t key (is_open state key) ailment state.zone;
+      Noticed bulletin              ↦ bulletin_card t key (is_open state key) bulletin;
+      PictureLost                   ↦ lost_picture t;
+      Remarked text                 ↦
+          marked t icons.info_circle text (words.within words.label t.muted);
+      Tidied is_ongoing             ↦ tidied t is_ongoing;
+      Waiting words                 ↦
           gleaming t ((phrase words ((muted t) {flowing = Some Trimmed})) {frame = growing});
-      Approving permit       ↦ permission t (find state.deliveries permit.item) permit;
-      Discussed exchanges    ↦ discussion t exchanges)
+      Approving permit              ↦ permission t (find state.deliveries permit.item) permit;
+      Discussed exchanges           ↦ discussion t exchanges)
 
 muted : Tones → Lettering
   t ↦ words.within words.prose t.muted
 
-prompt : Tones × State × Text × Text × List Text → Element Message
-  t, state, key, text, pictures ↦ box (column {width = full, align = Trailing})
-      ((pictures ▷ ([] ↦ []; _ ↦ [attached t state.album text pictures]))
+is_open : State × Text → Bool
+  state, key ↦ find state.unfolded key = Some True
+
+ailing : Tones × Text × Bool × Ailment × Zone → Element Message
+  t, key, is_open, ailment, zone ↦ diagnosed ailment zone ▷ (bulletin ↦ ailment.recovery ▷ (
+      Failing  ↦ bulletin_card t key is_open bulletin;
+      recovery ↦ retrial t key is_open recovery bulletin))
+
+badge : Tones × Origin → List (Element Message)
+  t, origin ↦ (origin.sender, origin.is_steer) ▷ (
+      (Some sender, _) ↦ [box (frame {align = Centred, gap = Pixels 6.0, shrink = 0.0}) [
+          mark t sender.engine 12.0,
+          phrase ("Sent by " ⧺ display_name sender.engine) words.caption]];
+      (None, True)     ↦ [icon icons.arrow_back_up 12.0 t.muted];
+      _                ↦ [])
+
+sent_from : Tones × Origin → List (Element Message)
+  t, origin ↦ origin.sender ▷ (
+      Some (Sender {title, machine = Some machine}) ↦ [phrase
+          (title ▷ (
+              Some name ↦ "From “" ⧺ name ⧺ "” on " ⧺ machine.label;
+              None      ↦ "From an agent on " ⧺ machine.label))
+          ((words.within words.caption t.muted) {flowing = Some Folded})];
+      _ ↦ [])
+
+headed : Tones × State × Text × List Text × Origin → List (Element Message)
+  t, state, text, pictures, origin ↦
+      (badge t origin, pictures ▷ ([] ↦ []; _ ↦ [attached t state.album text pictures])) ▷ (
+          ([], [])       ↦ [];
+          ([], pictured) ↦ pictured;
+          (badges, more) ↦ [box
+              (frame {
+                  most_width = Pixels 576.0,
+                  wraps = True,
+                  align = Centred,
+                  pack = AtEnd,
+                  gap = Pixels 8.0})
+              (badges ⧺ more)])
+
+prompt : Tones × State × Text × Text × List Text × Origin → Element Message
+  t, state, key, text, pictures, origin ↦ box
+      (spaced (column {width = full, align = Trailing}) (is_marked ▷ (True ↦ 8.0; False ↦ 0.0)))
+      (sent_from t origin ⧺ headed t state text pictures origin
           ⧺ (text = "" ∧ pictures ≠ [] ▷ (
               True  ↦ [];
               False ↦
                   [speech t (column {most_width = Pixels 576.0}) [prose t state.copied key text]])))
+      where is_marked = origin.sender ≠ None ∨ origin.is_steer
 
 speech : Tones × Frame × List (Element Message) → Element Message
   t, place, children ↦ box (frame {width = full, pack = AtEnd}) [box
@@ -158,11 +205,6 @@ said : Maybe Text × Lettering → List (Element Message)
   Some text, lettering  ↦ [phrase text lettering]
   None, _               ↦ []
 
-slab : Tones → (F64 × F64 → List Mark)
-  t ↦ (width, height ↦
-      Plate (Rect 0.0 0.0 width height) (same 18.4) (raised t t.frame 0.55)
-          ∷ edged t (inset ↦ rounded width height 18.4 inset))
-
 discussion : Tones × List Exchange → Element Message
   t, exchanges ↦ speech t (spaced (column {width = full, most_width = Pixels 576.0}) 12.0)
       (map exchanges (exchange ↦
@@ -175,45 +217,3 @@ discussion : Tones × List Exchange → Element Message
 
 rule : Tones → Element Message
   t ↦ (box (growing {height = Pixels 1.0}) []) {look = (_ ↦ look {fill = Some (Solid t.line)})}
-
-card : Tones × Ailment → Element Message
-  t, ailment ↦ explained ailment ▷ ((title, body) ↦
-      box (frame {width = full, padding = even 16.0, gap = Pixels 8.0}) [
-          behind (slab t),
-          icon (sign ailment.problem) 16.0 (tone t ailment.problem),
-          box (spaced (growing {flow = column.flow}) 4.0) [
-              phrase title (words.label {weight = Some 500, flowing = Some Folded}),
-              phrase body (words.within (words.label {flowing = Some Folded}) t.muted)]])
-
-sign : ErrorKind → Drawing
-  Refusal  ↦ icons.shield_lock
-  _        ↦ icons.alert_circle
-
-tone : Tones × ErrorKind → Colour
-  t, UsageLimit _  ↦ t.warning
-  t, SignedOut     ↦ t.warning
-  t, MaxTurns      ↦ t.warning
-  t, _             ↦ t.danger
-
-explained : Ailment → Text × Text
-  ailment ↦ ailment.problem ▷ (
-      Api          ↦ ailment.is_retryable ▷ (
-          True  ↦ (
-              name ⧺ " couldn’t finish this request",
-              "This may be temporary. You can try again in a moment.");
-          False ↦ (name ⧺ " couldn’t process this request", "The provider returned an error."));
-      Refusal      ↦
-          (name ⧺ " refused this request", "The model’s safeguards flagged this request.");
-      UsageLimit _ ↦ ("Usage limit reached", "You can continue once the limit resets.");
-      SignedOut    ↦ (
-          name ⧺ " isn’t signed in",
-          "Sign in on the computer this thread runs on, then send your message again.");
-      MaxTurns     ↦ (
-          name ⧺ " reached the turn limit",
-          "You can continue where you left off with a follow-up message.");
-      DiskFull     ↦ (
-          "The run stopped because disk space was low",
-          "You can continue once there’s more space available.");
-      Execution    ↦
-          ("The agent couldn’t finish this step", "Some changes may already be in place."))
-      where name = ailment.engine ▷ (Claude ↦ "Claude"; engine ↦ display_name engine)

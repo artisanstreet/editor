@@ -8,7 +8,7 @@ thumb_edge = 256
 wide_edge = 1536
 
 keys_of : Block → List Text
-  Prompted "" [hash]  ↦ [picture_key hash wide_edge]
-  Prompted _ hashes   ↦ map hashes (hash ↦ picture_key hash thumb_edge)
-  Pictured hash       ↦ [picture_key hash wide_edge]
-  _                   ↦ []
+  Prompted "" [hash] _  ↦ [picture_key hash wide_edge]
+  Prompted _ hashes _   ↦ map hashes (hash ↦ picture_key hash thumb_edge)
+  Pictured hash         ↦ [picture_key hash wide_edge]
+  _                     ↦ []
