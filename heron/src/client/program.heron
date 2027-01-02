@@ -14,6 +14,7 @@ use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
 use client/sidebar/fold as folds
 use client/sidebar/fold (Nudge)
+use client/theme (Mode, chosen_mode)
 use client/zooming (zoom_key, zoom_in, zoom_stepped)
 use client/pages/usage/errands (zone_here)
 use std/format/json (Json)
@@ -21,7 +22,6 @@ use client/pages/pages as pages
 use client/pages/pages (Page, PageErrand, PageMessage)
 use client/state (State, Place, Menu, Message, first, step, markers_here)
 use client/talk/outline (Steer, steered)
-use json (text_at)
 use client/enclosures (Origin)
 use element (Stroke)
 use session (Program, Parcel, Chrome, program, SystemAsk)
@@ -57,10 +57,10 @@ origins_of : Parcel → List Origin
   Snapshot content  ↦ [InHand content]
 
 tone_of : State → Maybe Bool
-  state ↦ text_at state.preferences "theme" ▷ (
-      Some "light" ↦ Some False;
-      Some "dark"  ↦ Some True;
-      _            ↦ None)
+  state ↦ chosen_mode state.preferences ▷ (
+      Some Light ↦ Some False;
+      Some Dark  ↦ Some True;
+      None       ↦ None)
 
 service : Errand → Maybe SystemAsk
   PickProject                      ↦ Some PickFolder
@@ -82,10 +82,10 @@ unclaimed : State × Stroke → Maybe Message
 
 plainly_struck : State × Stroke → Maybe Message
   _, Stroke "b" command control True False  ↦ Some PanelTurned   when command ∨ control
-  state, stroke  ↦ Some Dismissed                    when stroke.key = "escape" ∧ is_covered state
+  state, stroke  ↦ Some Dismissed   when stroke.key = "escape" ∧ is_covered state
   state, stroke  ↦ Some (Folding (Seeking False))
       when stroke.key = "escape" ∧ folds.is_seeking state.sidebar
-  state, stroke  ↦ skimmed state.menu state stroke   when is_skimming state.menu
+  state, stroke  ↦ skimmed state.menu state stroke               when is_skimming state.menu
   state, stroke  ↦ state.place ▷ (Visiting page ↦ struck_on state page stroke; _ ↦ None)
 
 shortcut : State × Stroke → Maybe Message

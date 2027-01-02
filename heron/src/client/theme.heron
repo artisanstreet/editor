@@ -1,10 +1,10 @@
-gives Mode ⊎, mode_in, Tones ⊎, tones, toward, raised, veiled, glass, rim, glint, rim_ends,
-    glint_ends, accent, white, black, rest_shade, float_shade, sheet_shade, field_shade,
+gives Mode ⊎, chosen_mode, mode_in, Tones ⊎, tones, toward, raised, veiled, glass, rim, glint,
+    rim_ends, glint_ends, accent, white, black, rest_shade, float_shade, sheet_shade, field_shade,
     stack_shade, pressed_shade, lifted_shade, picking, navy, blue, sky, haze
 
 use colour (Colour, in_bytes)
 use element (Paint, Halo)
-use json (text_at)
+use json (at)
 use plan (Stop)
 use std/format/json (Json)
 use std/number/float (maximum, minimum)
@@ -35,11 +35,19 @@ Tones = Tones {
     refusal : Colour,
     portrait : Colour}
 
+chosen_mode : Json → Maybe Mode
+  preferences ↦ (at preferences "theme", at preferences "dark_mode") ▷ (
+      (Str "light", _)  ↦ Some Light;
+      (Str "dark", _)   ↦ Some Dark;
+      (Str "system", _) ↦ None;
+      (_, Flag True)    ↦ Some Dark;
+      (_, Flag False)   ↦ Some Light;
+      _                 ↦ None)
+
 mode_in : Json × Bool → Mode
-  settings, is_dark ↦ text_at settings "theme" ▷ (
-      Some "light" ↦ Light;
-      Some "dark"  ↦ Dark;
-      _            ↦ is_dark ▷ (True ↦ Dark; False ↦ Light))
+  preferences, is_dark ↦ chosen_mode preferences ▷ (
+      Some mode ↦ mode;
+      None      ↦ is_dark ▷ (True ↦ Dark; False ↦ Light))
 
 white = Oklch 1.0 0.0 0.0 1.0
 
@@ -194,3 +202,8 @@ pressed_shade : Tones → List Halo
 
 lifted_shade : Tones → List Halo
   t ↦ [cast t 1.0 2.5 (-0.5) 0.1, cast t 4.0 10.0 (-2.0) 0.12]
+
+test chosen_mode from "crates/editor-core/src/core/settings.rs, EditorPreferences::decode"
+  Obj [("theme", Str "light"), ("dark_mode", Flag True)]   ↦ Some Light
+  Obj [("dark_mode", Flag False)]                          ↦ Some Light
+  Obj [("theme", Str "system"), ("dark_mode", Flag True)]  ↦ None

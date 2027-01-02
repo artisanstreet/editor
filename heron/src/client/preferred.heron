@@ -1,0 +1,24 @@
+gives preferred, is_preferred, motion_reduced
+
+use api/setting (checked_setting, setting_named)
+use json (at)
+use std/format/json (Json, member)
+
+preferred : Json × Text → Json
+  preferences, key ↦ setting_named key ▷ (
+      Some setting ↦ member preferences key ▷ (
+          Some value ↦ checked_setting setting value ▷ (_ ↦ value; ✗ _ ↦ setting.fallback);
+          None       ↦ setting.fallback);
+      None         ↦ at preferences key)
+
+is_preferred : Json × Text → Bool
+  preferences, key ↦ preferred preferences key = Flag True
+
+motion_reduced : Json → Bool
+  preferences ↦ is_preferred preferences "reduced_motion"
+
+test preferred from "crates/editor-core/src/core/settings.rs"
+  (Obj [("zoom", Whole 125)], "zoom")            ↦ Whole 125
+  (Obj [("zoom", Whole 126)], "zoom")            ↦ Whole 100
+  (Obj [("font_set", Str "comic")], "font_set")  ↦ Str "spline"
+  (Obj [], "graphics_vsync")                     ↦ Flag True

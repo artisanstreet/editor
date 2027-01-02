@@ -707,7 +707,7 @@ taken : State × Message → State × List Errand
   state, MovedTo host           ↦
       (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
   state, Paged message          ↦ paged state (pages.step state.pages state.book state.now message)
-  state, Preferring key value   ↦ preferring state key value
+  state, Preferring key value   ↦ preferring (state {pages = pages.rolled_up state.pages}) key value
   state, Looked query           ↦ (state {query}, [LookUp query])
   state, Amended thread change  ↦ (
       state {

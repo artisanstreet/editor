@@ -1,4 +1,4 @@
-gives say, forge_value, is_switched, forge_switch, select, select_by, problem, told_problem,
+gives say, forge_value, is_switched, is_daemon, forge_switch, own_switch, own_select, own_select_in, select, control_width, select_by, problem, told_problem,
     gear_of, unfolding
 
 use api/setting (is_on, setting_named, switch_in)
@@ -11,11 +11,13 @@ use client/pages/settings/state (SettingsMessage)
 use client/pages/settings/writes (shown)
 use client/parts (full, none, blank, growing, pressing)
 use client/shapes (pane)
+use client/preferred (preferred, is_preferred)
 use client/state (State, Message)
 use client/theme (Tones)
 use client/words as words
 use element (Element, Look, look, box, phrase)
 use layout (Length, Sides, Align, Frame, frame)
+use std/data/list (find_first)
 use std/format/json (Json)
 use text/paragraph (Flowing)
 
@@ -33,6 +35,27 @@ is_switched : State × Text → Bool
 forge_switch : Tones × State × Text → Element Message
   t, state, key ↦ switch t ("setting " ⧺ key) is_lit True (say (Setting key (Flag (¬ is_lit))))
       where is_lit = is_switched state key
+
+is_daemon : State → Bool
+  state ↦ state.book.is_reached ∧ is_switched state "daemon_enabled"
+
+own_switch : Tones × State × Text → Element Message
+  t, state, key ↦
+      switch t ("setting " ⧺ key) is_lit True (Preferring key (Flag (¬ is_lit)))
+      where is_lit = is_preferred state.preferences key
+
+control_width = 148.0
+
+own_select : Tones × State × Text × List (Text × Json) → Element Message
+  t, state, key, all ↦ own_select_in t state key control_width all
+
+own_select_in : Tones × State × Text × F64 × List (Text × Json) → Element Message
+  t, state, key, width, all ↦ select t state key width (named_choice all chosen)
+      (map all ((name, value) ↦ (name, value = chosen, Preferring key value)))
+      where chosen = preferred state.preferences key
+
+named_choice : List (Text × Json) × Json → Text
+  all, chosen ↦ find_first all ((_, value) ↦ value = chosen) ▷ (Some (name, _) ↦ name; None ↦ "")
 
 select : Tones × State × Text × F64 × Text × List (Text × Bool × Message) → Element Message
   t, state, key, width, shown, all ↦

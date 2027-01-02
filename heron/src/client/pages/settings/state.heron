@@ -1,4 +1,4 @@
-gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, open_form,
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, rolled_up, open_form,
     holds_escape, awaits_folder
 
 use client/forge/book (Book)
@@ -278,6 +278,9 @@ taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × Lis
   state, _, _, Duplicating text           ↦ (state, [Ask (CopyText text)])
   state, _, _, Noticed change             ↦ noticed state change
   state, _, _, Answered request answer    ↦ answered state request answer
+
+rolled_up : SettingsState → SettingsState
+  state ↦ state {menu = None}
 
 rules_here : SettingsState × Book → List Rule
   state, book ↦ shown state.writes book.settings customizations_key ▷ (
