@@ -3,12 +3,24 @@ use client/forge/courier (Errand)
 use client/forge/joining (data_folder)
 use client/program (Connecting, editor, connected)
 use mac/app (Running, run)
+use places/real (own_program)
+use std/data/list (drop)
+use std/system/file (link_target)
+use std/text/text (split)
 use std/system/environment (environment, variable)
 
-ports Editing = Running, Connecting, environment, now
+ports Editing = Running, Connecting, environment, link_target
 
 main : List Text → Task 𝟙 ✗ Text needs Editing
-  [fonts, ae] ⇒
+  [] ⇒
+    program ← own_program () ▷ (✗ _ ✗ "this app cannot find its own folder")
+    here    = containing_folder program
+    ⇒ opened (containing_folder here ⧺ "/Resources/fonts") (here ⧺ "/ae")
+  [fonts, ae]  ⇒ ⇒ opened fonts ae
+  _            ⇒ ✗ "expected nothing, or the folder with fonts and the program ae"
+
+opened : Text × Text → Task 𝟙 ✗ Text needs Editing
+  fonts, ae ⇒
     sources   ← typefaces fonts
     folder    ← own_folder ()
     errands   ← mailbox ()
@@ -17,7 +29,9 @@ main : List Text → Task 𝟙 ✗ Text needs Editing
     messenger ← start (connected folder ae errands news)
     ← run editor sources news errands
     ⇒ stop messenger
-  _ ⇒ ✗ "expected the folder with fonts and the program ae"
+
+containing_folder : Text → Text
+  path ↦ join (reverse (drop (reverse (split path "/")) 1)) "/"
 
 own_folder : 𝟙 → Task Text needs environment
   () ⇒
