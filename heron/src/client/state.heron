@@ -24,6 +24,7 @@ use client/drafts/kept (Kept, KeepErrand, nothing_kept, at_hand, contents_at)
 use client/drafts/shelf (ShelfNews)
 use client/drafts/submission (Outgoing, Goal, Timing, Parcel, parcel_from, item_from, thread_from)
 use client/forge/book as books
+use client/forge/path (Path)
 use client/forge/book (
     Book, News, no_book, stepped_inside, heard, turned_to, is_running, page_rows, first_position,
     sent_from_here, taken_back, queued_in, can_queue, can_continue, is_interrupting)
@@ -222,6 +223,7 @@ Message    = Heard News
            ⊎ Beating F64
            ⊎ Steered Steer
            ⊎ MovedTo Text
+           ⊎ Rehomed Text
            ⊎ Paged PageMessage
            ⊎ Preferring Text Json
            ⊎ Shaded Bool
@@ -510,7 +512,7 @@ palette_entries : State × Palette → List Entry
       (palettes.Setting (is_local state) (runs_daemon state.pages.settings state.book))
 
 is_local : State → Bool
-  state ↦ state.kept.host = "local"
+  state ↦ state.book.path = SameMachine
 
 hunted : State × Palette × Steer → State × List Errand
   trust finishes
@@ -929,6 +931,7 @@ taken : State × Message → State × List Errand
       (pages.step state.pages state.book state.now (ToSettings (InAccount account.SigningOut)))
   state, Visited page                   ↦
       visited (state {place = Visiting page, settings = False, trouble = None}) page
+  state, Rehomed host                   ↦ (laid_open (moved (state {kept = state.kept {host}})), [])
   state, MovedTo host                   ↦
       (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
   state, Paged (ToSettings (InDesktops message))  ↦

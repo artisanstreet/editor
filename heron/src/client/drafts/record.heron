@@ -89,7 +89,7 @@ host_in : Json → Text
           Some (host ∷ _) ↦ text_at host "id" ▷ (Some id ↦ id; None ↦ local);
           _               ↦ local))
 
-local = "local"
+local = "local-forge"
 
 folder_of : Text → Text
   account ↦ keeper_folder (read account ▷ (✗ _ ↦ Null))

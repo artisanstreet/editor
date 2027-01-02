@@ -1,5 +1,5 @@
 gives Joining, Found ⊎, Machine ⊎, Invite ⊎, joined, owner_of, data_folder, machines_in, has_relay,
-    account_id
+    account_id, home_id
 
 use client/owner (Owner, nobody, owner_in)
 use client/forge/link (Link, Linking, linked, sent)
@@ -177,6 +177,12 @@ this_computer = "This computer"
 
 account_id : Json → Maybe Text
   account ↦ has_profile account ▷ (True ↦ text_at (at account "profile") "account_id"; False ↦ None)
+
+home_id : Json × Json → Text
+  hosts, account ↦ target_in hosts account None ▷ (
+      Saved id _      ↦ id;
+      Distant machine ↦ machine.id;
+      Unpaired id _   ↦ id)
 
 owner_of : Text → Task Owner needs read_bytes
   folder ⇒

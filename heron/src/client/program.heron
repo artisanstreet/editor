@@ -16,7 +16,7 @@ use client/pages/settings/speech/errands as voices
 use client/pages/settings/speech/errands (Speaking)
 use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use client/forge/distant (Distant, Way, new_way)
-use client/forge/joining (Found, Joining, Machine, account_id, has_relay, joined, owner_of)
+use client/forge/joining (Found, Joining, Machine, account_id, has_relay, home_id, joined, owner_of)
 use client/forge/path (Endpoint, Path)
 use client/forge/scouting (scouted)
 use client/forge/ticketing (Ticketing, editor_ticket)
@@ -60,7 +60,7 @@ Desk = Desk {
     belonging : Belonging,
     messenger : Running 𝟙}
 
-Belonging = Belonging {account : Maybe Text, has_relay : Bool}
+Belonging = Belonging {account : Maybe Text, has_relay : Bool, home : Text}
 
 editor : Program State Message Errand =
     (program "Artisan Editor" (1518.0, 900.0) opening view step) {
@@ -197,7 +197,8 @@ manned : Text × Text × Mailbox KeepErrand × Mailbox VoiceErrand × Mailbox Me
 belonging_in : Text → Task Belonging needs read_bytes
   folder ⇒
     account ← file_read (folder ⧺ "/account.json") ▷ (✗ _ ↦ Null)
-    ! Belonging (account_id account) (has_relay account)
+    hosts   ← file_read (folder ⧺ "/hosts.json") ▷ (✗ _ ↦ Null)
+    ! Belonging (account_id account) (has_relay account) (home_id hosts account)
 
 joined_up : Text × Text × Belonging × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, belonging, errands, news ⇒
@@ -286,7 +287,7 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
     ! desk
   desk, Resettle, news ⇒
     now ← belonging_in desk.folder
-    ⇒ now = desk.belonging ▷ (True ↦ itself desk; False ↦ manned_again desk news)
+    ⇒ now = desk.belonging ▷ (True ↦ itself desk; False ↦ resettled desk now news)
   desk, PairAnew, news ⇒
     dropped ← host_dropped desk.folder ▷ (_ ↦ True; ✗ _ ↦ False)
     ⇒ dropped ▷ (True ↦ manned_again desk news; False ↦ unpaired desk news)
@@ -307,6 +308,11 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
   desk, errand, _ ⇒
     ← post desk.for_forge errand
     ! desk
+
+resettled : Desk × Belonging × Mailbox Message → Task Desk needs Connecting
+  desk, now, news ⇒
+    ← now.home = desk.belonging.home ▷ (True ↦ answer (); False ↦ post news (Rehomed now.home))
+    ⇒ manned_again desk news
 
 itself : Desk → Task Desk
   desk ⇒ ! desk
