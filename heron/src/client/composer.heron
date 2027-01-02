@@ -54,7 +54,7 @@ composing : Tones × State → Element Message
               gap = Pixels 16.0,
               align = Centred})
           (model_trigger t state config
-              ∷ (state.place ▷ (Starting ↦ [project_trigger t state]; Reading _ ↦ []))
+              ∷ (state.place ▷ (Starting ↦ [project_trigger t state]; _ ↦ []))
               ⧺ (state.menu ▷ (
                   Models _ _ ↦ [models_menu t state config];
                   Projects   ↦ [projects_menu t state];
@@ -100,9 +100,7 @@ field : Tones × State → Element Message
                       pack = AtMiddle,
                       shrink = 0.0})
                   [icon icons.paperclip 16.0 t.muted],
-              entry t state (state.place ▷ (
-                  Reading _ ↦ "Reply";
-                  Starting  ↦ "What should we work on?")),
+              entry t state (state.place ▷ (Reading _ ↦ "Reply"; _ ↦ "What should we work on?")),
               send t (trimmed (draft_here state) ≠ "") (is_busy state),
               behind (ridge_marks t 11.4)];
       Some ask ↦ box (column {padding = even 2.0})

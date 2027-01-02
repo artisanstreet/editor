@@ -1,0 +1,7 @@
+gives fetched
+
+use client/forge/link (Link, Linking)
+use client/pages/settings/state (SettingsErrand, SettingsMessage)
+
+fetched : Link × SettingsErrand → Task (List SettingsMessage) needs Linking
+  _, _ ⇒ ! []

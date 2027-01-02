@@ -1,0 +1,15 @@
+gives MarketplaceState ⊎, MarketplaceMessage ⊎, MarketplaceErrand ⊎, first, opened, step
+
+use client/forge/book (Book)
+
+MarketplaceState   = MarketplaceState {is_shown : Bool}
+MarketplaceMessage = Left
+MarketplaceErrand  = MarketplaceErrand Text
+
+first : MarketplaceState = MarketplaceState False
+
+opened : MarketplaceState × Book → MarketplaceState × List MarketplaceErrand
+  state, _ ↦ (state {is_shown = True}, [])
+
+step : MarketplaceState × Book × ℤ × MarketplaceMessage → MarketplaceState × List MarketplaceErrand
+  state, _, _, Left ↦ (state {is_shown = False}, [])

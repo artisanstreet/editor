@@ -1,0 +1,7 @@
+gives fetched
+
+use client/forge/link (Link, Linking)
+use client/pages/usage/state (UsageErrand, UsageMessage)
+
+fetched : Link × UsageErrand → Task (List UsageMessage) needs Linking
+  _, _ ⇒ ! []

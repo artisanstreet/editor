@@ -1,0 +1,51 @@
+gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, step
+
+use client/forge/book (Book)
+use client/pages/usage/state as usage
+use client/pages/computers/state as computers
+use client/pages/marketplace/state as marketplace
+use client/pages/settings/state as settings
+
+Page        = Usage ⊎ Computers ⊎ Marketplace ⊎ Settings
+Pages       = Pages {
+    usage : usage.UsageState,
+    computers : computers.ComputersState,
+    marketplace : marketplace.MarketplaceState,
+    settings : settings.SettingsState}
+PageMessage = ToUsage usage.UsageMessage
+            ⊎ ToComputers computers.ComputersMessage
+            ⊎ ToMarketplace marketplace.MarketplaceMessage
+            ⊎ ToSettings settings.SettingsMessage
+PageErrand  = ForUsage usage.UsageErrand
+            ⊎ ForComputers computers.ComputersErrand
+            ⊎ ForMarketplace marketplace.MarketplaceErrand
+            ⊎ ForSettings settings.SettingsErrand
+
+first : Pages = Pages usage.first computers.first marketplace.first settings.first
+
+opened : Pages × Book × Page → Pages × List PageErrand
+  pages, book, Usage        ↦ usage.opened pages.usage book ▷ ((usage, errands) ↦
+      (pages {usage}, map errands (errand ↦ ForUsage errand)))
+  pages, book, Computers    ↦ computers.opened pages.computers book ▷ ((computers, errands) ↦
+      (pages {computers}, map errands (errand ↦ ForComputers errand)))
+  pages, book, Marketplace  ↦ marketplace.opened pages.marketplace book ▷ ((marketplace, errands) ↦
+      (pages {marketplace}, map errands (errand ↦ ForMarketplace errand)))
+  pages, book, Settings     ↦ settings.opened pages.settings book ▷ ((settings, errands) ↦
+      (pages {settings}, map errands (errand ↦ ForSettings errand)))
+
+left : Pages × Book × ℤ × Page → Pages × List PageErrand
+  pages, book, now, Usage        ↦ step pages book now (ToUsage usage.Left)
+  pages, book, now, Computers    ↦ step pages book now (ToComputers computers.Left)
+  pages, book, now, Marketplace  ↦ step pages book now (ToMarketplace marketplace.Left)
+  pages, book, now, Settings     ↦ step pages book now (ToSettings settings.Left)
+
+step : Pages × Book × ℤ × PageMessage → Pages × List PageErrand
+  pages, book, now, ToUsage message        ↦ usage.step pages.usage book now message
+      ▷ ((usage, errands) ↦ (pages {usage}, map errands (errand ↦ ForUsage errand)))
+  pages, book, now, ToComputers message    ↦ computers.step pages.computers book now message
+      ▷ ((computers, errands) ↦ (pages {computers}, map errands (errand ↦ ForComputers errand)))
+  pages, book, now, ToMarketplace message  ↦ marketplace.step pages.marketplace book now message
+      ▷ ((marketplace, errands) ↦
+          (pages {marketplace}, map errands (errand ↦ ForMarketplace errand)))
+  pages, book, now, ToSettings message     ↦ settings.step pages.settings book now message
+      ▷ ((settings, errands) ↦ (pages {settings}, map errands (errand ↦ ForSettings errand)))

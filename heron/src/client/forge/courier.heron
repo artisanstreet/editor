@@ -8,6 +8,8 @@ use client/asking (Verdict, verdict_json)
 use client/forge/book (News, book_from, envelope_from, page_from)
 use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
+use client/pages/errands (page_fetched)
+use client/pages/pages (PageErrand, PageMessage)
 use client/forge/link (Link, Linking, asked, listening, sent)
 use json (read)
 use naming (Naming, fresh_id)
@@ -32,6 +34,7 @@ Errand = Load
        ⊎ Amend Text Amendment
        ⊎ Forget Text
        ⊎ Prefer Text Json
+       ⊎ ForPage PageErrand
        ⊎ Seen Text ℤ
        ⊎ Survey
        ⊎ PickProject
@@ -43,7 +46,7 @@ Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
 ports Couriering = Linking, Naming, now, sleep
 
-Post M = Post {link : Link, news : Mailbox M, told : News → M}
+Post M = Post {link : Link, news : Mailbox M, told : News → M, paged : PageMessage → M}
 Watch  = Watch {
     since : ℤ,
     thread : Maybe Text,
@@ -57,9 +60,10 @@ page_size = 60
 
 most_work = 200
 
-couriered : ∀ M. Link × Mailbox Errand × Mailbox M × (News → M) → Task 𝟙 needs Couriering
-  link, errands, news, told ⇒
-    ⇒ tended (Post link news told) errands (Watch 0 None None None None)
+couriered : ∀ M. Link × Mailbox Errand × Mailbox M × (News → M) × (PageMessage → M) → Task 𝟙
+    needs Couriering
+  link, errands, news, told, paged ⇒
+    ⇒ tended (Post link news told paged) errands (Watch 0 None None None None)
 
 tended : ∀ M. Post M × Mailbox Errand × Watch → Task 𝟙 needs Couriering
   trust finishes
@@ -91,9 +95,23 @@ run_errand : ∀ M. Post M × Errand × Watch → Task Watch needs Couriering
     ← stopped watch.search
     line ← start (searched desk query)
     ! watch {search = Some line}
+  desk, ForPage errand, watch ⇒
+    _ ← start (turned_page desk errand)
+    ! watch
   desk, errand, watch ⇒
     _ ← start (answered desk errand)
     ! watch
+
+turned_page : ∀ M. Post M × PageErrand → Task 𝟙 needs Couriering
+  desk, errand ⇒
+    messages ← page_fetched desk.link errand
+    ⇒ each_told desk messages
+
+each_told : ∀ M. Post M × List PageMessage → Task 𝟙
+  _, []                 ⇒ ! ()
+  desk, message ∷ rest  ⇒
+    ← post desk.news (desk.paged message)
+    ⇒ each_told desk rest
 
 search_pause = 200
 

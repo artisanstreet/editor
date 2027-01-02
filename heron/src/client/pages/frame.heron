@@ -1,0 +1,31 @@
+gives sheet, section, widest
+
+use client/menus (edges)
+use client/parts (full, none, filling, column, growing, same)
+use client/state (Message)
+use client/theme (Tones)
+use client/words as words
+use element (Element, Look, Slide, look, box, phrase)
+use layout (Length, Sides, Align, Frame, frame, even)
+
+widest = 896.0
+
+sheet : Tones × Text × List (Element Message) → Element Message
+  _, name, children ↦ (box (filling {align = Centred, clips = True}) [box
+      (column {width = full, most_width = Pixels widest, shrink = 0.0, padding = even 24.0})
+      children])
+      {
+          key = Some ("page of " ⧺ name),
+          look = (_ ↦ look {radii = same 18.4}),
+          slides = Some (Slide False (edges 18.4))}
+
+section : Tones × Text × Maybe Text × List (Element Message) × Element Message → Element Message
+  t, title, intro, actions, body ↦ box
+      (column {width = full, shrink = 0.0, margin = Sides none (Pixels 32.0) none none})
+      [
+          box (frame {width = full, shrink = 0.0, align = Centred})
+              (box growing [phrase title (words.label {weight = Some 500})] ∷ actions),
+          box (column {width = full, shrink = 0.0}) (intro ▷ (
+              Some words_on ↦ [phrase words_on (words.within words.label t.muted)];
+              None          ↦ [])),
+          box (column {width = full, shrink = 0.0, margin = Sides none (Pixels 12.0) none none}) [body]]

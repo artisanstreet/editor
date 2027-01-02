@@ -9,6 +9,7 @@ use client/icons (icon, whole)
 use client/lamp (lamp)
 use client/portrait (portrait)
 use client/parts (full, none, column, filling, growing, at, behind, same, pressing)
+use client/pages/pages (Page)
 use client/shapes (pane)
 use client/state (State, Place, Menu, Message)
 use client/theme (Tones, accent, toward, veiled, picking)
@@ -35,9 +36,9 @@ rail : Tones × State → Element Message
       searching t state,
       box (frame {height = Pixels 8.0, shrink = 0.0}) [],
       hovering t (pressing (entry t icons.edit "New thread" 12.0) Renewed),
-      entry t icons.shopping_bag "Marketplace" 12.0,
-      entry t icons.device_laptop "Computers" 12.0,
-      entry t icons.usage "Usage" 12.0,
+      hovering t (pressing (entry t icons.shopping_bag "Marketplace" 12.0) (Visited Marketplace)),
+      hovering t (pressing (entry t icons.device_laptop "Computers" 12.0) (Visited Computers)),
+      hovering t (pressing (entry t icons.usage "Usage" 12.0) (Visited Usage)),
       box (frame {height = Pixels 16.0, shrink = 0.0}) [],
       (box (filling {width = Pixels 324.0, clips = True, flow = column.flow})
           (is_finding state.query ▷ (True ↦ results t state; False ↦ listing t state)))
@@ -209,7 +210,7 @@ row : Tones × State × Bool × Thread × List Span → Element Message
                   ⧺ (status t state thread ▷ (Some colour ↦ [dot colour]; None ↦ []))))
           (Picked thread.id)))
       {turned = Some (at ↦ Turned (AboutThread thread.id at))}
-      where is_here = state.place ▷ (Reading id ↦ id = thread.id; Starting ↦ False),
+      where is_here = state.place ▷ (Reading id ↦ id = thread.id; _ ↦ False),
             glowing = (box
                 (frame {
                     pinned = Some (at (-10.0) (-3.0)),

@@ -1,0 +1,15 @@
+gives ComputersState ⊎, ComputersMessage ⊎, ComputersErrand ⊎, first, opened, step
+
+use client/forge/book (Book)
+
+ComputersState   = ComputersState {is_shown : Bool}
+ComputersMessage = Left
+ComputersErrand  = ComputersErrand Text
+
+first : ComputersState = ComputersState False
+
+opened : ComputersState × Book → ComputersState × List ComputersErrand
+  state, _ ↦ (state {is_shown = True}, [])
+
+step : ComputersState × Book × ℤ × ComputersMessage → ComputersState × List ComputersErrand
+  state, _, _, Left ↦ (state {is_shown = False}, [])

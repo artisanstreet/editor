@@ -1,0 +1,10 @@
+gives view
+
+use client/pages/frame (sheet)
+use client/state (State, Message)
+use client/theme (Tones)
+use client/words as words
+use element (Element, phrase)
+
+view : Tones × State → Element Message
+  t, _ ↦ sheet t "usage" [phrase "Usage" words.heading]

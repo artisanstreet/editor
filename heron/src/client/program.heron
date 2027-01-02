@@ -36,7 +36,7 @@ struck : State × Stroke → Maybe Message
   _, _           ↦ None
 
 is_covered : State → Bool
-  state ↦ (state.menu, state.naming) ▷ ((Shut, None) ↦ False; _ ↦ True)
+  state ↦ (state.menu, state.naming, state.settings) ▷ ((Shut, None, False) ↦ False; _ ↦ True)
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
@@ -53,7 +53,9 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
 joined_up : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒
     link ← joined folder ae "Artisan Editor" ▷ (link ⇒ answer (Some link); ✗ why ⇒ refused news why)
-    ⇒ link ▷ (Some found ↦ couriered found errands news (told ↦ Heard told); None ↦ answer ())
+    ⇒ link ▷ (
+        Some found ↦ couriered found errands news (told ↦ Heard told) (message ↦ Paged message);
+        None       ↦ answer ())
 
 handed_out : Text × Mailbox Errand × Mailbox Errand × Mailbox Message → Task 𝟙 needs Keeping
   trust finishes

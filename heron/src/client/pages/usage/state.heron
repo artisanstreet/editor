@@ -1,0 +1,15 @@
+gives UsageState ⊎, UsageMessage ⊎, UsageErrand ⊎, first, opened, step
+
+use client/forge/book (Book)
+
+UsageState   = UsageState {is_shown : Bool}
+UsageMessage = Left
+UsageErrand  = UsageErrand Text
+
+first : UsageState = UsageState False
+
+opened : UsageState × Book → UsageState × List UsageErrand
+  state, _ ↦ (state {is_shown = True}, [])
+
+step : UsageState × Book × ℤ × UsageMessage → UsageState × List UsageErrand
+  state, _, _, Left ↦ (state {is_shown = False}, [])

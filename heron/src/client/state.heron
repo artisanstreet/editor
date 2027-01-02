@@ -10,6 +10,8 @@ use client/asking (
 use client/forge/book (Book, News, no_book, heard, turned_to, is_running, page_rows, first_position)
 use client/finding (Hit)
 use client/owner (Owner, nobody)
+use client/pages/pages as pages
+use client/pages/pages (Page, Pages, PageMessage, PageErrand)
 use client/forge/courier (Errand, Amendment)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
@@ -24,7 +26,7 @@ use std/data/map (Map, empty, find, put)
 use std/data/map as maps
 use text/spacing (trimmed)
 
-Place   = Reading Text ⊎ Starting
+Place   = Reading Text ⊎ Starting ⊎ Visiting Page
 Menu    = Shut
         ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis}
         ⊎ Projects
@@ -50,6 +52,8 @@ State   = State {
     query : Text,
     hits : List Hit,
     naming : Maybe Naming,
+    pages : Pages,
+    settings : Bool,
     now : ℤ,
     trouble : Maybe Text}
 Message = Heard News
@@ -68,6 +72,9 @@ Message = Heard News
         ⊎ Stayed
         ⊎ Neared
         ⊎ Looked Text
+        ⊎ Visited Page
+        ⊎ Paged PageMessage
+        ⊎ Preferring Text Json
         ⊎ Shaded Bool
         ⊎ Owned Owner
         ⊎ Preferred Json
@@ -85,7 +92,13 @@ Message = Heard News
         ⊎ Ruled Text Decision
 
 first : State = State True nobody (Obj []) no_book Starting empty empty None Shut empty empty empty
-    None False "" [] None 0 None
+    None False "" [] None pages.first False 0 None
+
+visited : State × Page → State × List Errand
+  state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
+
+paged : State × (Pages × List PageErrand) → State × List Errand
+  state, (after, errands) ↦ (state {pages = after}, map errands (errand ↦ ForPage errand))
 
 preferring : State × Text × Json → State × List Errand
   state, key, value ↦
@@ -105,7 +118,7 @@ second = 1000
 minute = 60 * second
 
 place_key : State → Text
-  state ↦ state.place ▷ (Reading thread ↦ thread; Starting ↦ starting)
+  state ↦ state.place ▷ (Reading thread ↦ thread; _ ↦ starting)
 
 asks_here : State → List Ask
   state ↦ (state.place, state.book.page) ▷ (
@@ -125,7 +138,7 @@ draft_here : State → Text
   state ↦ find state.drafts (writing_key state) ▷ (Some text ↦ text; None ↦ "")
 
 thread_here : State → Maybe Thread
-  state ↦ state.place ▷ (Reading thread ↦ find state.book.threads thread; Starting ↦ None)
+  state ↦ state.place ▷ (Reading thread ↦ find state.book.threads thread; _ ↦ None)
 
 config_here : State → Maybe Config
   state ↦ (find state.configs (place_key state), thread_here state) ▷ (
@@ -146,7 +159,7 @@ project_here : State → Maybe Text
       None    ↦ None)
 
 is_busy : State → Bool
-  state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; Starting ↦ False)
+  state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
   state, message ↦
@@ -177,9 +190,7 @@ taken : State × Message → State × List Errand
       text ↦ asked_here state ▷ (
           Some ask ↦ replied state ask (Typed text);
           None     ↦ submitted state text))
-  state, Halted                 ↦ (
-      state,
-      state.place ▷ (Reading thread ↦ [Halt thread]; Starting ↦ []))
+  state, Halted                 ↦ (state, state.place ▷ (Reading thread ↦ [Halt thread]; _ ↦ []))
   state, Unfolded turn is_open  ↦ fetching (state {unfolded = put state.unfolded turn is_open})
   state, Turned menu            ↦ (state {menu}, [])
   state, Configured config      ↦
@@ -187,13 +198,20 @@ taken : State × Message → State × List Errand
   state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
   state, Founded path           ↦ (state, [Found path])
-  state, Dismissed              ↦ (state {menu = Shut, naming = None}, [])
+  state, Dismissed              ↦ (state.menu, state.naming, state.settings) ▷ (
+      (Shut, None, True) ↦
+          paged (state {settings = False}) (pages.left state.pages state.book state.now Settings);
+      _                  ↦ (state {menu = Shut, naming = None}, []))
   state, Stayed                 ↦ (state, [])
   state, Neared                 ↦ reached state
   state, Shaded is_dark         ↦ (state {is_dark}, [])
   state, Owned owner            ↦ (state {owner}, [])
   state, Preferred preferences  ↦ (state {preferences}, [])
   state, Flipped                ↦ preferring state "theme" (Str (flipped (mode_here state)))
+  state, Visited Settings       ↦ visited (state {settings = True}) Settings
+  state, Visited page           ↦ visited (state {place = Visiting page, trouble = None}) page
+  state, Paged message          ↦ paged state (pages.step state.pages state.book state.now message)
+  state, Preferring key value   ↦ preferring state key value
   state, Looked query           ↦ (state {query}, [LookUp query])
   state, Amended thread change  ↦ (
       state {
@@ -274,7 +292,7 @@ sending : State × Text × Verdict → State × List Errand
 submitted : State × Text → State × List Errand
   state, text ↦ state.place ▷ (
       Reading thread ↦ (sent, [Say thread text (find state.configs thread)]);
-      Starting       ↦ (project_here state, config_here state) ▷ (
+      _              ↦ (project_here state, config_here state) ▷ (
           (Some project, Some config) ↦ (sent, [Begin project config text]);
           (None, _) ↦ (state {menu = Projects}, []);
           (_, None) ↦ (state {menu = Models None None}, [])))
@@ -305,7 +323,7 @@ told : State × News → State × List Errand
   state, Struck now                  ↦ (state {now}, [])
   state, Came (Envelope _ _ Reset)   ↦ (
       state,
-      Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; Starting ↦ [])))
+      Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; _ ↦ [])))
   state, Came (Envelope _ _ change)  ↦ change ▷ (
       ThreadSaved _         ↦ (state, seen state);
       EngineInstall _ _ _   ↦ (state, [Survey]);

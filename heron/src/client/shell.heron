@@ -7,9 +7,13 @@ use client/icons as icons
 use client/icons (icon)
 use client/overlays (overlays)
 use client/parts (full, none, column, filling, cover, behind, same)
+use client/pages/pages (Page)
+use client/pages/usage/view as usage
+use client/pages/computers/view as computers
+use client/pages/marketplace/view as marketplace
 use client/rail (rail)
 use client/shapes (sheet, seam, edged)
-use client/state (State, Menu, Message, thread_here, is_reachable, mode_here)
+use client/state (State, Place, Menu, Message, thread_here, is_reachable, mode_here)
 use client/talk/lines (lines)
 use client/talk/turns (rows_of, opens_turn)
 use client/theme (Tones, tones, raised, rest_shade, picking)
@@ -43,7 +47,11 @@ page : Tones × State → Element Message
       Some thread ↦ seamed t [tab t state thread, reading t state thread];
       None        ↦ seamed t [
           box (frame {height = Pixels 42.0, shrink = 0.0, width = none, clips = True}) [],
-          starting t state])
+          state.place ▷ (
+              Visiting Usage       ↦ usage.view t state;
+              Visiting Computers   ↦ computers.view t state;
+              Visiting Marketplace ↦ marketplace.view t state;
+              _                    ↦ starting t state)])
 
 seamed : Tones × List (Element Message) → Element Message
   t, children ↦ (box (filling {margin = Sides none none (Pixels 12.0) (Pixels 12.0)}) children) {

@@ -1,0 +1,7 @@
+gives fetched
+
+use client/forge/link (Link, Linking)
+use client/pages/computers/state (ComputersErrand, ComputersMessage)
+
+fetched : Link × ComputersErrand → Task (List ComputersMessage) needs Linking
+  _, _ ⇒ ! []

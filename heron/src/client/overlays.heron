@@ -7,6 +7,8 @@ use client/forge/courier (Amendment)
 use client/icons as icons
 use client/icons (icon)
 use client/menus (seams)
+use client/pages/pages (Page)
+use client/pages/settings/view as settings
 use client/parts (full, none, column, growing, cover, at, behind, same, pressing, floating)
 use client/shapes (ridge, pane)
 use client/owner (Owner)
@@ -25,7 +27,8 @@ use text/paragraph (Flowing)
 use vector/drawing (Drawing)
 
 overlays : Tones × State → List (Element Message)
-  t, state ↦ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
+  t, state ↦ (state.settings ▷ (True ↦ [floating (settings.view t state)]; False ↦ []))
+      ⧺ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
 
 menu_over : Tones × State → List (Element Message)
   t, state ↦ state.menu ▷ (
@@ -83,7 +86,8 @@ owner_menu : Tones × Owner → Element Message
           [
               owner_line t owner,
               wide_divider t,
-              option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun)) Flipped])
+              option t "Theme" (t.mode ▷ (Dark ↦ icons.moon; Light ↦ icons.sun)) Flipped,
+              option t "Settings" icons.settings (Visited Settings)])
 
 owner_line : Tones × Owner → Element Message
   t, owner ↦ box

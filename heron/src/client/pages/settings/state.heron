@@ -1,0 +1,15 @@
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, first, opened, step
+
+use client/forge/book (Book)
+
+SettingsState   = SettingsState {is_shown : Bool}
+SettingsMessage = Left
+SettingsErrand  = SettingsErrand Text
+
+first : SettingsState = SettingsState False
+
+opened : SettingsState × Book → SettingsState × List SettingsErrand
+  state, _ ↦ (state {is_shown = True}, [])
+
+step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
+  state, _, _, Left ↦ (state {is_shown = False}, [])

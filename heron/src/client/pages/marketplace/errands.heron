@@ -1,0 +1,7 @@
+gives fetched
+
+use client/forge/link (Link, Linking)
+use client/pages/marketplace/state (MarketplaceErrand, MarketplaceMessage)
+
+fetched : Link × MarketplaceErrand → Task (List MarketplaceMessage) needs Linking
+  _, _ ⇒ ! []
