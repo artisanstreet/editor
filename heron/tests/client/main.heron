@@ -89,7 +89,7 @@ main : List Text → Task 𝟙 ✗ Text needs Rehearsing
     errands   ← mailbox ()
     news      ← mailbox ()
     ← post errands Load
-    messenger ← start (connected folder "ae" errands news)
+    messenger ← start (connected folder "ae" "" errands news)
     _         ← played (Post errands news sources) steps
         (session.Live first still (Room 1200.0 900.0 1.0) None 1.0)
     ⇒ stop messenger

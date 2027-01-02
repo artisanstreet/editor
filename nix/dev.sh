@@ -148,6 +148,11 @@ build_heron_editor() {
     for font in sigurd-400 spline-sans-{400,500,600,630,700} spline-sans-mono-{400,500,600}; do
         cp "$root/crates/editor-assets/fonts/$font.ttf" "$heron_out/contents/Resources/fonts/"
     done
+    mkdir -p "$heron_out/contents/Frameworks" "$heron_out/contents/Resources/licenses"
+    nix build "$root#transcribe" --out-link "$heron_out/transcribe"
+    install -m 755 "$heron_out/transcribe/lib/libtranscribe.dylib" "$heron_out/contents/Frameworks/"
+    install -m 644 "$heron_out/transcribe/share/licenses/"* "$heron_out/contents/Resources/licenses/"
+    /usr/bin/codesign --force --sign - --timestamp=none "$heron_out/contents/Frameworks/libtranscribe.dylib"
     tar -cf "$heron_out/editor-contents.tar" -C "$heron_out/contents" .
 }
 editor_args=(-p editor-aqua --bin editor-aqua)

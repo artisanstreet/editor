@@ -36,7 +36,6 @@ use client/notices/reach as reaches
 use client/entry/state (type EntryErrand)
 use editing (type Edit)
 use element (Stroke)
-use places/path (folder_of)
 use session (Program, Parcel, Chrome, program, SystemAsk)
 
 ports Connecting = Joining, Couriering, Keeping, Accounting, Noting, Shelving, Speaking, Dictating
@@ -156,8 +155,8 @@ is_covered : State → Bool
           (Shut, None, False, None, None) ↦ False;
           _                               ↦ True))
 
-connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
-  folder, ae, errands, news ⇒
+connected : Text × Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
+  folder, ae, recogniser, errands, news ⇒
     owner     ← owner_of folder
     ← post news (Owned owner)
     zone      ← zone_here ()
@@ -168,14 +167,10 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
     for_shelf ← mailbox ()
     _         ← start (tended_shelf folder for_shelf news (told ↦ Shelf told))
     for_voice ← mailbox ()
-    _         ← start
-        (tended_voice folder (recogniser_beside ae) for_voice (told ↦
-            post news (Voiced (Reported told))))
+    _         ←
+        start (tended_voice folder recogniser for_voice (told ↦ post news (Voiced (Reported told))))
     desk      ← manned folder ae for_shelf for_voice news
     ⇒ handed_out desk errands news
-
-recogniser_beside : Text → Text
-  ae ↦ folder_of (folder_of ae) ⧺ "/Frameworks/libtranscribe.dylib"
 
 manned : Text × Text × Mailbox KeepErrand × Mailbox VoiceErrand × Mailbox Message → Task Desk
     needs Connecting

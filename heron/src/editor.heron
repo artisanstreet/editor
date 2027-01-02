@@ -29,9 +29,12 @@ opened : Text × Text → Task 𝟙 ✗ Text needs Editing
     errands   ← mailbox ()
     news      ← mailbox ()
     ← post errands Load
-    messenger ← start (connected folder ae errands news)
+    messenger ← start (connected folder ae (recogniser_near fonts) errands news)
     ← run editor sources news errands
     ⇒ stop messenger
+
+recogniser_near : Text → Text
+  fonts ↦ containing_folder (containing_folder fonts) ⧺ "/Frameworks/libtranscribe.dylib"
 
 containing_folder : Text → Text
   path ↦ join (reverse (drop (reverse (split path "/")) 1)) "/"
