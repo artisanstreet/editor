@@ -256,7 +256,7 @@ entry : Tones × State × Text → Element Message
                           Some text ↦ Some (Wrote text);
                           None      ↦ None);
                       _ ↦ None))),
-          left = has_list ▷ (True ↦ Some (Mentioned Waved); False ↦ None),
+          left = Some Unattended,
           stood = (caret ↦ Some (Stood caret)),
           stands = caret_put state,
           dressed = Some (dressed t state.album (enclosed_here state) skills connectors titles),

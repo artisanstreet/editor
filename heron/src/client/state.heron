@@ -155,7 +155,8 @@ State      = State {
     turning : Maybe Turning,
     reclaim : Maybe Reclaim,
     entry : entering.Entry,
-    reach : Reach}
+    reach : Reach,
+    is_typing : Bool}
 Turning    = Stopping ⊎ Continuing
 Panel      = Outlined ⊎ Inspected
 Reveal     = ToSection ⊎ JustSeen
@@ -178,6 +179,7 @@ Message    = Heard News
            ⊎ Renewed
            ⊎ Wrote Text
            ⊎ Stood (Maybe ℤ)
+           ⊎ Unattended
            ⊎ Mentioned MentionAct
            ⊎ Submitted
            ⊎ LinedUp
@@ -265,7 +267,7 @@ first : State = State True nobody (Obj []) no_book Starting empty nothing_kept e
     empty empty None False None 0 "" [] (Searched Complete) quiet [] None pages.first False 0 None
     None None None no_album None empty 0 utc untouched [] no_lineup None no_tools None no_mention
     None False (folds.unfolded 1518.0) [] False None None None 0.0 (0.0, 0.0) Outlined Away None
-    None entering.first reaches.here
+    None entering.first reaches.here False
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -404,8 +406,14 @@ is_busy : State → Bool
   state ↦ state.place ▷ (Reading thread ↦ is_running state.book thread; _ ↦ False)
 
 step : State × Message → State × List Errand
-  state, message ↦ trodden state message
-      (equipped (stepped (unequipped (put_away state message) message) message))
+  state, message ↦ carried state
+      (trodden state message
+          (equipped (stepped (unequipped (put_away state message) message) message)))
+
+carried : State × (State × List Errand) → State × List Errand
+  before, (after, errands) ↦ before.is_typing ∧ before.place ≠ after.place ▷ (
+      True  ↦ (after {writing = called_next after, calls = after.calls + 1}, errands);
+      False ↦ (after, errands))
 
 trodden : State × Message × (State × List Errand) → State × List Errand
   _, WentBack, after           ↦ after
@@ -580,6 +588,7 @@ written_on : State × Message → Maybe ℤ
       GraceOver _    ↦ state.writing;
       Composed _     ↦ state.writing;
       Stood _        ↦ state.writing;
+      Unattended     ↦ state.writing;
       Mentioned _    ↦ state.writing;
       Spread _       ↦ state.writing;
       Pointed _      ↦ state.writing;
@@ -742,7 +751,9 @@ taken : State × Message → State × List Errand
               (place_key state))
           state.mention.caret,
       [])
-  state, Stood caret                    ↦ (aligned state caret, [])
+  state, Stood caret                    ↦ (aligned (state {is_typing = True}) caret, [])
+  state, Unattended                     ↦
+      ((mentions_here state ▷ ([] ↦ state; _ ↦ mentioning state Waved)) {is_typing = False}, [])
   state, Mentioned act                  ↦ (mentioning state act, [])
   state, Submitted                      ↦ entered state Now
   state, LinedUp                        ↦ entered state (queues_here state ▷ (
