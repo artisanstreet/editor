@@ -4,6 +4,7 @@ use client/pages/settings/places as places
 use client/carved (carved, thinned, quiet_ink, faint_ink, connected_ink, waiting_ink)
 use client/icons as icons
 use client/icons (icon)
+use client/pages/computers/blossom (blossom)
 use client/pages/computers/roster (Computer, Roster)
 use client/forge/book (Ability)
 use client/forge/path (path_words)
@@ -23,6 +24,7 @@ use element (Element, Mark, Paint, Look, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
 use layout (Length, Sides, Align, Frame, frame, even)
+use photo (Fit)
 use text/paragraph (Flowing)
 
 spacing = 16.0
@@ -137,8 +139,12 @@ monitor : Tones → Element Message
                   align = Centred,
                   pack = AtMiddle})
               [
-                  behind (wide, tall ↦ [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)]),
-                  icon (thinned icons.device_laptop 1.8) 32.0 (quiet_ink t)]])
+                  blossom ▷ (
+                      Some shown ↦
+                          behind (wide, tall ↦ [Shown shown (Rect 0.0 0.0 wide tall) Covering 6.4]);
+                      None       ↦ icon (thinned icons.device_laptop 1.8) 32.0 (quiet_ink t)),
+                  behind (wide, tall ↦
+                      [Drafted (ridge t wide tall 6.4) (Rect 0.0 0.0 wide tall)])]])
           {look = (_ ↦ look {fill = Some (Solid t.frame), radii = same 10.4})},
       bar 16.0 9.0 0.0 (faint_ink t),
       bar 48.0 3.0 1.5 (quiet_ink t)]

@@ -1,0 +1,11 @@
+gives blossom
+
+use client/forge/pictures (opened)
+use photo (Photo, photo)
+use std/encoding/base64 (from_base64)
+
+use "client/pages/computers/cherry-blossom.txt" as packed
+
+blossom : Maybe Photo = from_base64 packed ▷ (
+    content ↦ opened content ▷ (found ↦ Some (photo "cherry blossom" found); ✗ _ ↦ None);
+    ✗ _     ↦ None)
