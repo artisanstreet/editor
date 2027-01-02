@@ -7,6 +7,7 @@ use client/state (Message)
 use client/talk/rich/chart/view (chart_view)
 use client/talk/rich/fence (Block, Envelope)
 use client/talk/rich/handling (Handling, BlockMessage, pointed_in)
+use client/talk/rich/heatmap/view (heatmap_view)
 use client/talk/rich/notes (note_card)
 use client/talk/rich/stats/view (stats_view)
 use client/theme (Tones, veiled)
@@ -27,7 +28,8 @@ block_view : Tones × Handling × Text × Envelope → Element Message
 drawn : Tones × Handling × Text × Block → Element Message
   t, handling, key, block ↦ block ▷ (
       Stats tiles   ↦ stats_view t handling key tiles;
-      Plotted chart ↦ chart_view t handling key chart)
+      Plotted chart ↦ chart_view t handling key chart;
+      Heated grid   ↦ heatmap_view t handling key grid)
 
 said : Maybe Text × Lettering × Colour → List (Element Message)
   Some text, lettering, ink  ↦ [phrase text ((words.within lettering ink) {flowing = Some Folded})]
