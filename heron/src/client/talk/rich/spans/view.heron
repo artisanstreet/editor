@@ -66,8 +66,8 @@ rows : Tones × Handling × Text × Timeline × Domain × F64 → Element Messag
       where pointed = pointed_in handling key
 
 span_under : Timeline × Domain × Pointer → Maybe ℤ
-  _, _, Pointer _ _ Leaving                ↦ None
-  line, view, Pointer (x, y) (width, _) _  ↦ find_first (reverse (numbered line.spans)) (_, span ↦
+  _, _, Pointer _ _ Leaving _                ↦ None
+  line, view, Pointer (x, y) (width, _) _ _  ↦ find_first (reverse (numbered line.spans)) (_, span ↦
           bar view span (width - gutter) ▷ (place ↦
           x - gutter ≥ place.x
               ∧ x - gutter ≤ place.x + place.width

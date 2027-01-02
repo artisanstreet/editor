@@ -31,7 +31,7 @@ rail_view : Tones × Text × F64 → Element Message
           None         ↦ None))}
 
 followed : Text × Pointer → Message
-  track, Pointer (x, _) (width, _) act ↦ act ▷ (
+  track, Pointer (x, _) (width, _) act _ ↦ act ▷ (
       Pressing _ ↦ Listened (tuning.Grasped track x width);
       Pulling    ↦ Listened (tuning.Dragged x width);
       Releasing  ↦ Listened (tuning.Dropped x width);

@@ -99,7 +99,7 @@ pane : F64 × F64 × F64 × F64 × Element Message → Element Message
           [inside]]
 
 followed : Text × F64 × Maybe (F64 × F64) × Pointer × Message → Message
-  key, share, pull, Pointer (x, _) (width, _) act, opening ↦ act ▷ (
+  key, share, pull, Pointer (x, _) (width, _) act _, opening ↦ act ▷ (
       Hovering   ↦ Handled (Probed key 0);
       Leaving    ↦ Handled (Unpointed key);
       Pressing _ ↦ Handled (Pulled key (x, grip (x - share * width)));

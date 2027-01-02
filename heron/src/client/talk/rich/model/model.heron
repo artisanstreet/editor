@@ -1,0 +1,78 @@
+gives Model ⊎, model_in, sculpt_of, first_pose
+
+use client/solids/mesh (Up)
+use client/solids/reading (Format)
+use client/solids/space (straight)
+use client/solids/state (Sculpt)
+use client/talk/rich/diagram/dyes (ink_in)
+use client/talk/rich/diagram/scene (Ink)
+use client/talk/rich/fields (Wrong, known_in, number_in, or_else, perhaps, spoken, text_in)
+use client/talk/rich/media/source (Source, source_key, source_of)
+use form (Pose, pose)
+use std/format/json as json
+use std/format/json (type Json)
+use std/number/float (maximum, minimum)
+use std/text/text (trim)
+
+Model = Model {
+    source : Source,
+    written : Text,
+    format : Maybe Format,
+    up : Maybe Up,
+    shade : F64 × F64 × F64,
+    is_wired : Bool,
+    yaw : F64,
+    pitch : F64,
+    shape : F64}
+
+clay = (0.52, 0.5, 0.48)
+
+formats = [("obj", Obj), ("fbx", Fbx), ("stl", Stl), ("ply", Ply), ("gltf", Gltf), ("glb", Gltf)]
+
+model_in : Json → Model ✗ Wrong
+  spec ↦ Model {
+      source = source_of (or_else spec "src" text_in "") ▷ (
+          Unreadable ✗ Wrong "a model needs a `src`";
+          source     ↦ source),
+      written = trim (or_else spec "src" text_in ""),
+      format = perhaps spec "format" (told ↦ known_in told formats),
+      up = perhaps spec "up" (told ↦ known_in told [("y", Upright), ("z", Lying)]),
+      shade = spoken spec "color" ▷ (None ↦ clay; Some told ↦ shade_in told),
+      is_wired = or_else spec "shading"
+          (told ↦ known_in told [("shaded", False), ("wireframe", True)]) False,
+      yaw = perhaps spec "yaw" number_in ▷ (Some angle ↦ angle; None ↦ 30.0),
+      pitch = perhaps spec "pitch" number_in ▷ (
+          Some angle ↦ maximum (-89.0) (minimum 89.0 angle);
+          None       ↦ 18.0),
+      shape = (perhaps spec "width" number_in, perhaps spec "height" number_in) ▷ (
+          (Some width, Some height) ↦ width > 0.0 ∧ height > 0.0 ▷ (
+              True  ↦ maximum 0.5 (minimum 3.0 (width / height));
+              False ↦ 1.6);
+          _                         ↦ 1.6)}
+
+shade_in : Text → F64 × F64 × F64 ✗ Wrong
+  told ↦ ink_in told ▷ (
+      Some (Own red green blue _) ↦ (straight red, straight green, straight blue);
+      _                           ✗ Wrong ("`" ⧺ told ⧺ "` is not a CSS color"))
+
+sculpt_of : Text × Text × Model → Sculpt
+  thread, item, model ↦ Sculpt (source_key thread item model.source) model.format model.up
+
+first_pose : Model → Pose
+  model ↦ (pose model.yaw model.pitch) {
+      base = model.shade,
+      edges = model.is_wired ▷ (True ↦ Some ((0.01, 0.01, 0.012), 0.6); False ↦ None)}
+
+told_of : Json → (Text × Maybe Format × Maybe Up × Bool) ✗ Wrong
+  spec ↦ model_in spec ▷ (model ↦ (model.written, model.format, model.up, model.is_wired))
+
+test told_of from "editor-ui src/ui/rich/media/model.rs"
+  json.Obj [("src", json.Str " a/cube.obj ")]  ↦ ("a/cube.obj", None, None, False)
+  json.Obj [
+      ("src", json.Str "a.glb"),
+      ("format", json.Str "glb"),
+      ("up", json.Str "z"),
+      ("shading", json.Str "wireframe")]       ↦ ("a.glb", Some Gltf, Some Lying, True)
+  json.Obj []                                  ✗ Wrong "a model needs a `src`"
+  json.Obj [("src", json.Str "a.obj"), ("color", json.Str "blurb")]  ✗
+      Wrong "`blurb` is not a CSS color"

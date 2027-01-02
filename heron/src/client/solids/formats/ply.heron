@@ -1,0 +1,202 @@
+gives is_ply, ply_faces
+
+use client/solids/mesh (Corner, Face, polygon)
+use client/solids/space (V, straight)
+use std/data/array (array_of)
+use std/data/bytes (big_number, little_number, lossy_text, place_of_all)
+use std/data/list (find_first, flat_map, try_map)
+use std/number/float (read_float)
+use std/number/integer (larger, whole)
+use std/text/text (lines, words)
+
+Word32   = ℤ mod 2^32
+Word64   = ℤ mod 2^64
+Kind     = Signed ℤ ⊎ Unsigned ℤ ⊎ Real ℤ
+Property = Single {name : Text, kind : Kind} ⊎ Several {name : Text, count : Kind, kind : Kind}
+Element  = Element {name : Text, count : ℤ, properties : List Property}
+Header   = Header {coding : Text, elements : List Element}
+Value    = Value {name : Text, numbers : List F64, is_real : Bool}
+Source   = Spoken (List Text) ⊎ Packed {content : Array Byte, at : ℤ, is_big : Bool}
+Found    = Found {corners : List Corner, faces : List (List ℤ)}
+
+early = "the PLY body ends early"
+
+is_ply : Array Byte → Bool
+  content ↦ #content > 3 ∧ lossy_text (part content 0 3) = "ply"
+
+ply_faces : Array Byte → List Face ✗ Text
+  content ↦
+      header_end content ▷ (at ↦
+      header_in (lossy_text (part content 0 at)) ▷ (header ↦
+      fitting header.elements (#content - at) ▷ (_ ↦
+      source_of content at header.coding ▷ (source ↦
+      elements_read header.elements source (Found [] []) ▷ (found ↦
+      flat_map (joined found.faces (array_of (reverse found.corners))) polygon)))))
+
+header_end : Array Byte → ℤ ✗ Text
+  content ↦ (
+          place_of_all content (bytes "end_header\n") 0,
+          place_of_all content (bytes "end_header\r\n") 0)
+      ▷ (
+          (Some at, _)    ↦ at + 11;
+          (None, Some at) ↦ at + 12;
+          (None, None)    ✗ "the PLY header has no end")
+
+header_in : Text → Header ✗ Text
+  text ↦ fold_lines (map (lines text) words) (Header "" []) ▷ (found ↦ found {
+      elements = map (reverse found.elements) (one ↦ one {properties = reverse one.properties})})
+
+fold_lines : List (List Text) × Header → Header ✗ Text
+  [], header           ↦ header
+  line ∷ rest, header  ↦ fold_lines rest (line ▷ (
+      "format" ∷ coding ∷ _            ↦ header {coding};
+      ["element", name, count]         ↦
+          header {elements = Element name (whole count ▷ (✗ _ ✗ bad line)) [] ∷ header.elements};
+      ["property", "list", a, b, name] ↦
+          with_property header (Several name (kind_of a) (kind_of b));
+      ["property", kind, name]         ↦ with_property header (Single name (kind_of kind));
+      _                                ↦ header))
+
+bad : List Text → Text
+  line ↦ "the PLY header has a bad line: " ⧺ join line " "
+
+with_property : Header × Property → Header ✗ Text
+  header, property ↦ header.elements ▷ (
+      one ∷ rest ↦ header {elements = one {properties = property ∷ one.properties} ∷ rest};
+      []         ✗ "a PLY property comes before its element")
+
+kind_of : Text → Kind ✗ Text
+  "char"     ↦ Signed 1
+  "int8"     ↦ Signed 1
+  "uchar"    ↦ Unsigned 1
+  "uint8"    ↦ Unsigned 1
+  "short"    ↦ Signed 2
+  "int16"    ↦ Signed 2
+  "ushort"   ↦ Unsigned 2
+  "uint16"   ↦ Unsigned 2
+  "int"      ↦ Signed 4
+  "int32"    ↦ Signed 4
+  "uint"     ↦ Unsigned 4
+  "uint32"   ↦ Unsigned 4
+  "float"    ↦ Real 4
+  "float32"  ↦ Real 4
+  "double"   ↦ Real 8
+  "float64"  ↦ Real 8
+  name       ✗ "the PLY type " ⧺ name ⧺ " is not known"
+
+fitting : List Element × ℤ → 𝟙 ✗ Text
+  [], _             ↦ ()
+  one ∷ rest, room  ↦ one.count < 0 ∨ one.count * larger 1 (#one.properties) > room ▷ (
+      True  ✗ "the declared PLY " ⧺ one.name ⧺ " records do not fit in the file";
+      False ↦ fitting rest (room - one.count * larger 1 (#one.properties)))
+
+source_of : Array Byte × ℤ × Text → Source ✗ Text
+  content, at, "ascii"                 ↦
+      Spoken (words (lossy_text (part content at (#content - at))))
+  content, at, "binary_little_endian"  ↦ Packed content at False
+  content, at, "binary_big_endian"     ↦ Packed content at True
+  _, _, coding                         ✗ "the PLY format " ⧺ coding ⧺ " is not known"
+
+elements_read : List Element × Source × Found → Found ✗ Text
+  [], _, found               ↦ found
+  one ∷ rest, source, found  ↦
+      records_read one one.count source found ▷ ((next, more) ↦ elements_read rest next more)
+
+records_read : Element × ℤ × Source × Found → (Source × Found) ✗ Text
+  shrinks _, left, _, _ ↦ left
+  _, left, source, found    ↦ (source, found)   when left ≤ 0
+  one, left, source, found  ↦ values_read one.properties source [] ▷ ((next, values) ↦
+      records_read one (left - 1) next (recorded one.name values found))
+
+recorded : Text × List Value × Found → Found ✗ Text
+  "vertex", values, found  ↦ found {corners = corner_in values ∷ found.corners}
+  "face", values, found    ↦ found {
+      faces = (find_first values (one ↦ one.name = "vertex_indices" ∨ one.name = "vertex_index") ▷ (
+              Some one ↦ map one.numbers (x ↦ whole_part x ▷ (Some n ↦ n; None ↦ -1));
+              None     ✗ "a PLY face needs vertex_indices")) ∷ found.faces}
+  _, _, found              ↦ found
+
+values_read : List Property × Source × List Value → (Source × List Value) ✗ Text
+  [], source, done                              ↦ (source, done)
+  Single name kind ∷ rest, source, done         ↦ read_one source kind ▷ ((x, next) ↦
+      values_read rest next (Value name [x] (is_real kind) ∷ done))
+  Several name count kind ∷ rest, source, done  ↦
+      read_one source count ▷ ((size, next) ↦
+      several next kind (whole_part size ▷ (Some n ↦ n; None ↦ 0)) [] ▷ ((last, numbers) ↦
+      values_read rest last (Value name numbers (is_real kind) ∷ done)))
+
+several : Source × Kind × ℤ × List F64 → (Source × List F64) ✗ Text
+  shrinks _, _, left, _ ↦ left
+  source, _, left, done     ↦ (source, reverse done)   when left ≤ 0
+  source, kind, left, done  ↦
+      read_one source kind ▷ ((x, next) ↦ several next kind (left - 1) (x ∷ done))
+
+is_real : Kind → Bool
+  Real _  ↦ True
+  _       ↦ False
+
+read_one : Source × Kind → (F64 × Source) ✗ Text
+  Spoken (word ∷ rest), _         ↦
+      (read_float word ▷ (✗ _ ✗ ("`" ⧺ word ⧺ "` is not a PLY number")), Spoken rest)
+  Spoken [], _                    ✗ early
+  Packed content at is_big, kind  ↦ at + width kind > #content ▷ (
+      True  ✗ early;
+      False ↦ (
+          decoded (number (part content at (width kind)) is_big) kind,
+          Packed content (at + width kind) is_big))
+
+width : Kind → ℤ
+  Signed size    ↦ size
+  Unsigned size  ↦ size
+  Real size      ↦ size
+
+number : Array Byte × Bool → ℤ
+  content, True   ↦ big_number content
+  content, False  ↦ little_number content
+
+decoded : ℤ × Kind → F64
+  n, Unsigned _  ↦ float n
+  n, Signed 1    ↦ float (n ≥ 128 ▷ (True ↦ n - 256; False ↦ n))
+  n, Signed 2    ↦ float (n ≥ 32768 ▷ (True ↦ n - 65536; False ↦ n))
+  n, Signed _    ↦ float (n ≥ 2147483648 ▷ (True ↦ n - 4294967296; False ↦ n))
+  n, Real 8      ↦ float_of_bits (n mod Word64)
+  n, Real _      ↦ double (single_of_bits (n mod Word32))
+
+corner_in : List Value → Corner ✗ Text
+  values ↦ three values "x" "y" "z" ▷ (
+      Some place ↦ Corner place (three values "nx" "ny" "nz") (tint_in values);
+      None       ✗ "a PLY vertex needs x, y, and z coordinates")
+
+three : List Value × Text × Text × Text → Maybe V
+  values, a, b, c ↦ (one_in values a, one_in values b, one_in values c) ▷ (
+      (Some (x, _), Some (y, _), Some (z, _)) ↦ Some (V x y z);
+      _ ↦ None)
+
+one_in : List Value × Text → Maybe (F64 × Bool)
+  values, name ↦ find_first values (one ↦ one.name = name) ▷ (
+      Some (Value _ [x] is_real) ↦ Some (x, is_real);
+      _                          ↦ None)
+
+tint_in : List Value → Maybe V
+  values ↦ (one_in values "red", one_in values "green", one_in values "blue") ▷ (
+      (Some r, Some g, Some b) ↦ Some (V (share r) (share g) (share b));
+      _                        ↦ None)
+
+share : F64 × Bool → F64
+  x, is_real ↦ straight (is_real ▷ (True ↦ x; False ↦ x / 255.0))
+
+joined : List (List ℤ) × Array Corner → List (List Corner) ✗ Text
+  faces, corners ↦ try_map (reverse faces) (face ↦ try_map face (n ↦ 0 ≤ n ∧ n < #corners ▷ (
+      True  ↦ item_at corners n;
+      False ✗ "a PLY face names a vertex that does not exist")))
+
+counts : Text → ℤ ✗ Text
+  text ↦ #(ply_faces (bytes text))
+
+test counts from "editor-ui tests/ui/media/model/formats.rs"
+  "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n"  ↦
+      1
+  "ply\nformat ascii 1.0\nelement face 1\nproperty list uchar int vertex_indices\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nend_header\n3 0 1 2\n0 0 0\n1 0 0\n0 1 0\n"  ↦
+      1
+  "ply\nformat ascii 1.0\nelement vertex 999999999\nproperty float x\nproperty float y\nproperty float z\nend_header\n0 0 0\n"  ✗
+      "the declared PLY vertex records do not fit in the file"

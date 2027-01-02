@@ -1,0 +1,82 @@
+gives V ⊎, M ⊎, plus, minus, times, dot, cross, size_of, unit, is_whole, still, matrix, then, moved,
+    steered, shifting, stretching, spinning, quaternion, normals_of, straight
+
+use std/number/elementary (cos, pi, pow, sin)
+use std/number/float (is_finite, maximum, minimum)
+
+V = V {x : F64, y : F64, z : F64}
+M = M {across : V, up : V, toward : V, at : V}
+
+plus : V × V → V
+  V a b c, V x y z ↦ V (a + x) (b + y) (c + z)
+
+minus : V × V → V
+  V a b c, V x y z ↦ V (a - x) (b - y) (c - z)
+
+times : V × F64 → V
+  V a b c, by ↦ V (a * by) (b * by) (c * by)
+
+dot : V × V → F64
+  V a b c, V x y z ↦ a * x + b * y + c * z
+
+cross : V × V → V
+  V a b c, V x y z ↦ V (b * z - c * y) (c * x - a * z) (a * y - b * x)
+
+size_of : V → F64
+  v ↦ root (dot v v)
+
+unit : V → Maybe V
+  v ↦ size_of v ▷ (size ↦ is_finite size ∧ size > 1.0e-300 ▷ (
+      True  ↦ Some (times v (1.0 / size));
+      False ↦ None))
+
+is_whole : V → Bool
+  V x y z ↦ is_finite x ∧ is_finite y ∧ is_finite z
+
+still : M = M (V 1.0 0.0 0.0) (V 0.0 1.0 0.0) (V 0.0 0.0 1.0) (V 0.0 0.0 0.0)
+
+steered : M × V → V
+  m, V x y z ↦ plus (plus (times m.across x) (times m.up y)) (times m.toward z)
+
+moved : M × V → V
+  m, v ↦ plus (steered m v) m.at
+
+then : M × M → M
+  outer, inner ↦ M (steered outer inner.across) (steered outer inner.up)
+      (steered outer inner.toward) (moved outer inner.at)
+
+shifting : V → M
+  at ↦ still {at}
+
+stretching : V → M
+  V x y z ↦ M (V x 0.0 0.0) (V 0.0 y 0.0) (V 0.0 0.0 z) (V 0.0 0.0 0.0)
+
+spinning : ℤ × F64 → M
+  axis, degrees ↦ axis ▷ (
+      0 ↦ still {up = V 0.0 c s, toward = V 0.0 (0.0 - s) c};
+      1 ↦ still {across = V c 0.0 (0.0 - s), toward = V s 0.0 c};
+      _ ↦ still {across = V c s 0.0, up = V (0.0 - s) c 0.0})
+      where turn = degrees * pi / 180.0,
+            c    = cos turn,
+            s    = sin turn
+
+quaternion : F64 × F64 × F64 × F64 → M
+  x, y, z, w ↦ M (V (1.0 - 2.0 * (y * y + z * z)) (2.0 * (x * y + z * w)) (2.0 * (x * z - y * w)))
+      (V (2.0 * (x * y - z * w)) (1.0 - 2.0 * (x * x + z * z)) (2.0 * (y * z + x * w)))
+      (V (2.0 * (x * z + y * w)) (2.0 * (y * z - x * w)) (1.0 - 2.0 * (x * x + y * y)))
+      (V 0.0 0.0 0.0)
+
+matrix : List F64 → Maybe M
+  [a, b, c, _, d, e, f, _, g, h, i, _, j, k, l, _]  ↦
+      Some (M (V a b c) (V d e f) (V g h i) (V j k l))
+  _  ↦ None
+
+normals_of : M → M
+  m ↦ M (times (cross m.up m.toward) way) (times (cross m.toward m.across) way)
+      (times (cross m.across m.up) way) (V 0.0 0.0 0.0)
+      where way = dot m.across (cross m.up m.toward) < 0.0 ▷ (True ↦ -1.0; False ↦ 1.0)
+
+straight : F64 → F64
+  channel ↦ minimum 1.0 (maximum 0.0 channel) ▷ (
+      c ↦ c / 12.92 when c ≤ 0.04045;
+      c ↦ pow ((c + 0.055) / 1.055) 2.4)

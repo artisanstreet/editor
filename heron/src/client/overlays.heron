@@ -60,6 +60,8 @@ menu_over : Tones × State → List (Element Message)
           Some thread ↦ [sheet_at t place (thread_lines t state.book thread)];
           None        ↦ []);
       AboutTint value place         ↦ [sheet_at t place (tint_lines t value)];
+      AboutCopies entries place     ↦ [sheet_at t place
+          (map entries (label, text ↦ option t label icons.copy (Copied "" text)))];
       AboutProject id place is_sure ↦ find_first state.book.projects (p ↦ p.id = id) ▷ (
           Some project ↦ [sheet_at t place (project_lines t project place is_sure)];
           None         ↦ []);

@@ -1,0 +1,214 @@
+gives Corner ⊎, Face ⊎, Up ⊎, corner_at, polygon, formed
+
+use client/solids/space (V, cross, dot, is_whole, minus, plus, size_of, times, unit)
+use form (Form)
+use std/data/list (any, drop, every, flat_map)
+use std/data/map (Map, empty, find, has, put)
+use std/data/set as sets
+use std/data/words (OutsideBytes, store32)
+use std/number/float (infinity, maximum, minimum)
+
+Up     = Upright ⊎ Lying
+Corner = Corner {place : V, normal : Maybe V, colour : Maybe V}
+Face   = Face {a : Corner, b : Corner, c : Corner}
+Cell   = (ℤ × ℤ × ℤ)
+Extent = Extent {low : V, high : V}
+
+Setting = Setting {centre : V, scale : F64, up : Up, is_coloured : Bool}
+
+most_faces = 100000
+
+corner_at : V → Corner
+  place ↦ Corner place None None
+
+corners_of : Face → List Corner
+  Face a b c ↦ [a, b, c]
+
+normal_of : Face → Maybe V
+  Face a b c ↦ unit (cross (minus b.place a.place) (minus c.place a.place))
+
+is_held : Maybe V → Bool
+  Some _  ↦ True
+  None    ↦ False
+
+polygon : List Corner → List Face
+  [a, b, c]  ↦ [Face a b c]
+  corners    ↦ outward corners ▷ (
+      None     ↦ fanned corners;
+      Some way ↦ is_bulging corners way ▷ (
+          True  ↦ fanned corners;
+          False ↦ clipped corners way (#corners * #corners)))
+
+fanned : List Corner → List Face
+  first ∷ second ∷ rest  ↦ fold rest ([], second) ((faces, last), corner ↦
+          (Face first last corner ∷ faces, corner))
+      ▷ ((faces, _) ↦ reverse faces)
+  _                      ↦ []
+
+outward : List Corner → Maybe V
+  corners ↦ corners ▷ (
+      []        ↦ None;
+      first ∷ _ ↦ unit
+          (fold (fanned corners) (V 0.0 0.0 0.0) (sum, Face a b c ↦
+              plus sum (cross (minus b.place a.place) (minus c.place a.place)))))
+
+is_bulging : List Corner × V → Bool
+  corners, way ↦ corners ▷ (a ∷ b ∷ _ ↦ turning_well (corners ⧺ [a, b]) way; _ ↦ True)
+
+turning_well : List Corner × V → Bool
+  a ∷ b ∷ c ∷ rest, way  ↦ turn_at a b c way ≥ 0.0 ∧ turning_well (b ∷ c ∷ rest) way
+  _, _                   ↦ True
+
+turn_at : Corner × Corner × Corner × V → F64
+  a, b, c, way ↦ dot way (cross (minus b.place a.place) (minus c.place b.place))
+
+clipped : List Corner × V × ℤ → List Face
+  shrinks _, _, tries ↦ tries
+  corners, _, tries             ↦ fanned corners   when tries ≤ 0 ∨ #corners ≤ 3
+  a ∷ b ∷ c ∷ rest, way, tries  ↦ is_ear a b c rest way ▷ (
+      True  ↦ Face a b c ∷ clipped (a ∷ c ∷ rest) way (tries - 1);
+      False ↦ clipped (b ∷ c ∷ rest ⧺ [a]) way (tries - 1))
+  _, _, _                       ↦ []
+
+is_ear : Corner × Corner × Corner × List Corner × V → Bool
+  a, b, c, rest, way ↦ turn_at a b c way > 0.0
+      ∧ every rest (corner ↦
+          ¬ (turn_at a b corner way ≥ 0.0
+              ∧ turn_at b c corner way ≥ 0.0
+              ∧ turn_at c a corner way ≥ 0.0))
+
+extent : List Face → Extent
+  faces ↦ fold faces (Extent (V infinity infinity infinity) (V (-infinity) (-infinity) (-infinity)))
+      (sofar, face ↦ fold (corners_of face) sofar (found, corner ↦
+          corner.place ▷ (V x y z ↦
+          Extent (V (minimum found.low.x x) (minimum found.low.y y) (minimum found.low.z z))
+              (V (maximum found.high.x x) (maximum found.high.y y) (maximum found.high.z z)))))
+
+formed : Text × List Face × Up → Form ✗ Text
+  name, faces, up ↦
+      keep faces (face ↦ every (corners_of face) (corner ↦ is_whole corner.place)) ▷ (sound ↦
+          keep sound (face ↦ is_held (normal_of face)) ▷ (
+              []    ✗ #sound < #faces ▷ (
+                  True  ↦ "every face of the model has an invalid vertex";
+                  False ↦ "the model has no faces");
+              found ↦ packed name (simplified found) up))
+
+simplified : List Face → List Face
+  faces ↦ #faces > most_faces ▷ (
+      True  ↦ coarser faces (widest (extent faces) / 512.0) 64;
+      False ↦ faces)
+
+widest : Extent → F64
+  found ↦ minus found.high found.low ▷ (V x y z ↦ maximum x (maximum y z))
+
+coarser : List Face × F64 × ℤ → List Face
+  shrinks _, _, tries ↦ tries
+  faces, spacing, tries  ↦ clustered faces spacing ▷ (fewer ↦
+      tries ≤ 0 ∨ #fewer ≤ most_faces * 3 / 4 ▷ (
+          True  ↦ fewer;
+          False ↦ coarser fewer (spacing * 2.0) (tries - 1)))
+
+cell_of : Corner × F64 → Cell
+  corner, spacing ↦
+      corner.place ▷ (V x y z ↦ (slot (x / spacing), slot (y / spacing), slot (z / spacing)))
+
+slot : F64 → ℤ
+  x ↦ whole_part (floor x) ▷ (Some n ↦ n; None ↦ 0)
+
+clustered : List Face × F64 → List Face
+  faces, spacing ↦ fold faces ([], empty, sets.empty) ((kept, places, seen), face ↦
+          cells_of face spacing ▷ ((a, b, c) ↦ a = b ∨ b = c ∨ a = c ▷ (
+              True  ↦ (kept, places, seen);
+              False ↦ snapped places face (a, b, c) ▷ ((next, moved) ↦
+                  sets.has seen (turned (a, b, c)) ∨ ¬ is_held (normal_of moved) ▷ (
+                      True  ↦ (kept, next, seen);
+                      False ↦ (moved ∷ kept, next, sets.put seen (turned (a, b, c))))))))
+      ▷ ((kept, _, _) ↦ kept ▷ ([] ↦ faces; _ ↦ reverse kept))
+
+cells_of : Face × F64 → Cell × Cell × Cell
+  Face a b c, spacing ↦ (cell_of a spacing, cell_of b spacing, cell_of c spacing)
+
+turned : Cell × Cell × Cell → Cell × Cell × Cell
+  (a, b, c)  ↦ (b, c, a)   when is_before b a ∧ is_before b c
+  (a, b, c)  ↦ (c, a, b)   when is_before c a ∧ is_before c b
+  cells      ↦ cells
+
+is_before : Cell × Cell → Bool
+  (a, b, c), (x, y, z) ↦ a < x ∨ a = x ∧ (b < y ∨ b = y ∧ c < z)
+
+snapped : Map Cell V × Face × (Cell × Cell × Cell) → Map Cell V × Face
+  places, Face a b c, (i, j, k) ↦
+      held places i a ▷ ((first, a) ↦
+      held first j b ▷ ((second, b) ↦ held second k c ▷ ((third, c) ↦ (third, Face a b c))))
+
+held : Map Cell V × Cell × Corner → Map Cell V × Corner
+  places, cell, corner ↦ find places cell ▷ (
+      Some place ↦ (places, corner {place});
+      None       ↦ (put places cell corner.place, corner))
+
+packed : Text × List Face × Up → Form ✗ Text
+  name, faces, up ↦
+      Form name (#faces) (written faces up) ▷ (✗ OutsideBytes ✗ "the model does not fit in memory")
+
+face_size = 144
+
+written : List Face × Up → Array Byte ✗ OutsideBytes
+  faces, up ↦ freeze (each_written (array (#faces * face_size) 0) 0 faces (Setting {
+      centre,
+      scale = 1.0
+          / fold faces 0.0 (most, face ↦ fold (corners_of face) most (far, corner ↦
+              maximum far (size_of (minus corner.place centre)))),
+      up,
+      is_coloured = any faces (face ↦ any (corners_of face) (corner ↦ is_held corner.colour))}))
+      where found  = extent faces,
+            centre = times (plus found.low found.high) 0.5
+
+each_written : (Array Byte)¹ × ℤ × List Face × Setting → (Array Byte)¹ ✗ OutsideBytes
+  rows, _, [], _                  ↦ rows
+  rows, at, face ∷ rest, setting  ↦ each_written
+      (lanes_written rows at
+          (flat_map (corners_of face) (c ↦ placed c setting)
+              ⧺ flat_map (corners_of face) (c ↦ facing c face setting)
+              ⧺ flat_map (corners_of face) (c ↦ inked c setting)))
+      (at + face_size) rest setting
+
+lanes_written : (Array Byte)¹ × ℤ × List F64 → (Array Byte)¹ ✗ OutsideBytes
+  rows, _, []         ↦ rows
+  rows, at, x ∷ rest  ↦ lanes_written (store32 rows at (single_bits (single x))) (at + 4) rest
+
+placed : Corner × Setting → List F64
+  corner, setting ↦
+      lane (lifted (times (minus corner.place setting.centre) setting.scale) setting.up) 1.0
+
+facing : Corner × Face × Setting → List F64
+  corner, face, setting ↦ (corner.normal ▷ (Some normal ↦ unit normal; None ↦ None)) ▷ (
+      Some normal ↦ lane (lifted normal setting.up) 0.0;
+      None        ↦ normal_of face ▷ (
+          Some normal ↦ lane (lifted normal setting.up) 0.0;
+          None        ↦ [0.0, 0.0, 1.0, 0.0]))
+
+inked : Corner × Setting → List F64
+  corner, setting ↦ setting.is_coloured ▷ (
+      False ↦ [0.0, 0.0, 0.0, 0.0];
+      True  ↦ corner.colour ▷ (
+          Some (V r g b) ↦ [held_in r, held_in g, held_in b, 1.0];
+          None           ↦ [1.0, 1.0, 1.0, 1.0]))
+
+held_in : F64 → F64
+  channel ↦ minimum 1.0 (maximum 0.0 channel)
+
+lane : V × F64 → List F64
+  V x y z, w ↦ [x, y, z, w]
+
+lifted : V × Up → V
+  v, Upright      ↦ v
+  V x y z, Lying  ↦ V x z (0.0 - y)
+
+areas : List (ℤ × ℤ) → List ℤ
+  places ↦ map (polygon (map places (x, y ↦ corner_at (V (float x) (float y) 0.0)))) (Face a b c ↦
+      slot (dot (V 0.0 0.0 1.0) (cross (minus b.place a.place) (minus c.place a.place))))
+
+test areas from "a dented shape is cut into ears that stay inside it, twice the area each"
+  [(0, 0), (2, 0), (0, 2)]                  ↦ [4]
+  [(0, 0), (2, 0), (2, 2), (0, 2)]          ↦ [4, 4]
+  [(0, 0), (4, 0), (4, 4), (2, 1), (0, 4)]  ↦ [8, 8, 4]

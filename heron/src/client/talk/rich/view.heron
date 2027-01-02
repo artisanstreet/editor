@@ -9,6 +9,7 @@ use client/talk/rich/fence (Block, Envelope)
 use client/talk/rich/handling (Handling)
 use client/talk/rich/heatmap/view (heatmap_view)
 use client/talk/rich/hierarchy/view (hierarchy_view)
+use client/talk/rich/model/view (model_view)
 use client/talk/rich/spans/view (spans_view)
 use client/talk/rich/problem (problem_card)
 use client/talk/rich/stats/view (stats_view)
@@ -34,7 +35,8 @@ drawn : Tones × State × Text × Text × Block → Element Message
       Nested tree   ↦ hierarchy_view t handling key tree;
       Timed line    ↦ spans_view t handling key line;
       Compared pair ↦ compare_view t state item key pair;
-      Played tracks ↦ audio_view t state item key tracks)
+      Played tracks ↦ audio_view t state item key tracks;
+      Modelled one  ↦ model_view t state item key one)
       where handling = state.handling
 
 said : Maybe Text × Lettering × Colour → List (Element Message)

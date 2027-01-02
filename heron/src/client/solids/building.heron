@@ -1,0 +1,28 @@
+gives built_of, built_from
+
+use client/forge/link (Link, Linking)
+use client/forge/sources (content_at)
+use client/solids/reading (form_in)
+use client/solids/state (Sculpt, Solid, sculpt_name)
+use std/text/text (lower, starts_with)
+
+built_of : Link × Sculpt → Task Solid needs Linking
+  link, sculpt ⇒
+    chosen = kept_back sculpt.source ▷ (Some why ↦ answer (Unbuilt why); None ↦ fetched link sculpt)
+    ⇒ chosen
+
+kept_back : Text → Maybe Text
+  source  ↦ Some "the path is not valid"   when source = ""
+  source  ↦ Some "only model files on disk load here"
+      when starts_with (lower source) "http://" ∨ starts_with (lower source) "https://"
+  _       ↦ None
+
+fetched : Link × Sculpt → Task Solid needs Linking
+  link, sculpt ⇒ ⇒ content_at link sculpt.source ▷ (
+      content ↦ built_from sculpt content;
+      ✗ why   ↦ Unbuilt why)
+
+built_from : Sculpt × Array Byte → Solid
+  sculpt, content ↦ form_in (sculpt_name sculpt) content sculpt.format sculpt.up ▷ (
+      form  ↦ Built form;
+      ✗ why ↦ Unbuilt why)

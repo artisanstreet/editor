@@ -1,18 +1,20 @@
-gives Asset ⊎, assets_of, shots_in, sounds_in
+gives Asset ⊎, assets_of, shots_in, sounds_in, sculpts_in
 
 use api/media (Medium)
 use client/forge/pictures (picture_key, thumb_edge, wide_edge)
+use client/solids/state (Sculpt)
 use client/reply (Edge, Embed, Passage, code_of, passages)
 use client/talk/rich/audio/model (Track)
 use client/talk/rich/compare/model (Comparison, Side)
 use client/talk/rich/fence (Block, Envelope, Fence, fence_of)
+use client/talk/rich/model/model (Model, sculpt_of)
 use client/talk/rich/media/source (Source, picture_source, source_key, source_of)
 use client/talk/turns as turns
 use std/data/list (any, flat_map)
 use std/text/text (holds)
 
-Asset = Shot Text ⊎ Clip Text
-Found = Seen Source ⊎ Heard Source
+Asset = Shot Text ⊎ Clip Text ⊎ Statue Sculpt
+Found = Seen Source ⊎ Heard Source ⊎ Turned Model
 
 assets_of : Text × Text × turns.Block → List Asset
   thread, item, shown ↦ shown ▷ (
@@ -29,15 +31,19 @@ shots_in : List Asset → List Text
 sounds_in : List Asset → List Text
   assets ↦ flat_map assets (asset ↦ asset ▷ (Clip key ↦ [key]; _ ↦ []))
 
+sculpts_in : List Asset → List Sculpt
+  assets ↦ flat_map assets (asset ↦ asset ▷ (Statue sculpt ↦ [sculpt]; _ ↦ []))
+
 keys_in : Text × Text × Text → List Asset
   thread, item, text ↦ map (sources_in text) (found ↦ found ▷ (
       Seen source  ↦ Shot (picture_source thread item source);
-      Heard source ↦ Clip (source_key thread item source)))
+      Heard source ↦ Clip (source_key thread item source);
+      Turned model ↦ Statue (sculpt_of thread item model)))
 
 sources_in : Text → List Found
-  text ↦ any ["](", "image-compare", "artisan-audio", "]["] (sign ↦ holds text sign) ▷ (
-      False ↦ [];
-      True  ↦ flat_map (passages text) (p ↦ embedded p.embeds ⧺ fenced p))
+  text ↦ any ["](", "image-compare", "artisan-audio", "artisan-model", "]["] (sign ↦
+          holds text sign)
+      ▷ (False ↦ []; True ↦ flat_map (passages text) (p ↦ embedded p.embeds ⧺ fenced p))
 
 embedded : List Embed → List Found
   embeds ↦ flat_map embeds (one ↦ one.medium ▷ (
@@ -48,8 +54,9 @@ embedded : List Embed → List Found
 fenced : Passage → List Found
   p ↦ p.edge ▷ (
       Closed language ↦ fence_of language True (code_of p) ▷ (
-          Ready (Envelope (Compared c) _ _ _)    ↦ [Seen c.before.source, Seen c.after.source];
-          Ready (Envelope (Played tracks) _ _ _) ↦ map tracks (track ↦ Heard track.source);
+          Ready (Envelope (Compared c) _ _ _)     ↦ [Seen c.before.source, Seen c.after.source];
+          Ready (Envelope (Played tracks) _ _ _)  ↦ map tracks (track ↦ Heard track.source);
+          Ready (Envelope (Modelled model) _ _ _) ↦ [Turned model];
           _ ↦ []);
       _               ↦ [])
 

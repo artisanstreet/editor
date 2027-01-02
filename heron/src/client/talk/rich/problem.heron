@@ -43,6 +43,6 @@ details : Tones × Text × Text × Bool → Element Message
                   [note_card t (frame {width = Pixels 420.0}) [phrase why
                       ((words.within words.caption t.text) {flowing = Some Folded})]]]))))
       {
-          tracks = Some (Pointer _ _ act ↦ Handled (act ▷ (
+          tracks = Some (Pointer _ _ act _ ↦ Handled (act ▷ (
               Leaving ↦ Unpointed key;
               _       ↦ Probed key 0)))}

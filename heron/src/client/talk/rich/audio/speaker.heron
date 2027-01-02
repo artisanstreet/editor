@@ -101,7 +101,7 @@ slider : Tones × Text × ℤ → Element Message
       {key = Some (key ⧺ " volume"), role = Button, pressed = Some Stayed, tracks = Some followed}
 
 followed : Pointer → Message
-  Pointer (_, y) (_, height) act ↦ act ▷ (
+  Pointer (_, y) (_, height) act _ ↦ act ▷ (
       Pressing _ ↦ Listened (tuning.Raised y height False);
       Pulling    ↦ Listened (tuning.Raised y height False);
       Releasing  ↦ Listened (tuning.Raised y height True);

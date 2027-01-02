@@ -58,6 +58,8 @@ use session (refreshed, nearing)
 use session as session
 use geometry (Point)
 use editing (Edit)
+use client/solids/building (built_from)
+use client/solids/state as solids
 use stage
 use std/data/bytes (lossy_text)
 use std/data/list (find_first, flat_map, drop, range)
@@ -141,6 +143,8 @@ handled : Post × (Text × Text) × session.Live State → Task (session.Live St
   desk, ("trouble", why), live ⇒
     state ← stepped desk live.state (Heard (Refused why))
     ! live {state}
+  desk, ("zoom", at), live ⇒
+    ⇒ touched desk [session.Zooming (session.Wheeled (spot at) (0.0, 100.0))] live
   desk, ("turn", at), live     ⇒
       ⇒ touched desk [session.PointerMoved (spot at) False, session.PointerTurned (spot at)] live
   desk, ("beat", _), live      ⇒ ⇒ touched desk [session.Beaten 0.0, session.Beaten 1.0e6] live
@@ -208,6 +212,13 @@ each_file : Post × Text × List Errand × State → Task State ✗ Text needs R
     content ← (folder ⧺ "/" ⧺ path_in key) @ read_bytes ▷ (✗ _ ✗ ("no file for " ⧺ key))
     found   ← recording_in key content
     state   ← stepped desk state (Listened (tuning.Arrived key found))
+    ⇒ each_file desk folder rest state
+  desk, folder, Build sculpt ∷ rest, state ⇒
+    content ← (folder ⧺ "/" ⧺ path_in sculpt.source)
+        @ read_bytes
+        ▷ (✗ _ ✗ ("no file for " ⧺ sculpt.source))
+    state   ← stepped desk state
+        (Sculpted (solids.Finished (solids.sculpt_name sculpt) (built_from sculpt content)))
     ⇒ each_file desk folder rest state
   desk, folder, _ ∷ rest, state ⇒ ⇒ each_file desk folder rest state
 

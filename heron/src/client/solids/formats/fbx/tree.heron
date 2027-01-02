@@ -1,0 +1,210 @@
+gives Node ⊎, Value ⊎, named, all_named, is_fbx, is_spoken, tree_of, numbers_of, words_of
+
+use std/compress/zlib (unpack_from)
+use std/data/bytes (lossy_text, text_at)
+use std/data/list (drop, find_first, flat_map, range, try_map)
+use std/data/words (OutsideBytes, load16, load32, load64)
+use std/number/float (read_float)
+use std/number/integer (smaller)
+use std/text/text (characters, from_characters, starts_with, trim_start)
+
+Value = Number F64 ⊎ Written Text ⊎ Numbers (List F64)
+Node  = Node {name : Text, values : List Value, nodes : List Node}
+Token = Key Text ⊎ Quoted Text ⊎ Digits Text ⊎ Comma ⊎ Opening ⊎ Closing ⊎ Break
+
+short = "the file ends early"
+
+most_bytes = 64 * 1024 * 1024
+
+deepest = 64
+
+is_fbx : Array Byte → Bool
+  content ↦ is_packed content ∨ is_spoken content
+
+is_packed : Array Byte → Bool
+  content ↦ #content > 27 ∧ lossy_text (part content 0 20) = "Kaydara FBX Binary  "
+
+is_spoken : Array Byte → Bool
+  content ↦ starts_with (trim_start (lossy_text (part content 0 (smaller (#content) 1024)))) "; FBX"
+
+named : List Node × Text → Maybe Node
+  nodes, name ↦ find_first nodes (node ↦ node.name = name)
+
+all_named : List Node × Text → List Node
+  nodes, name ↦ keep nodes (node ↦ node.name = name)
+
+numbers_of : Node → List F64
+  node ↦ flat_map (node.values ⧺ flat_map (all_named node.nodes "a") (one ↦ one.values)) (value ↦
+      value ▷ (Number x ↦ [x]; Numbers all ↦ all; Written _ ↦ []))
+
+words_of : Node → List Text
+  node ↦ flat_map node.values (value ↦ value ▷ (Written text ↦ [text]; _ ↦ []))
+
+tree_of : Array Byte → List Node ✗ Text
+  content ↦ is_packed content ▷ (
+      True  ↦ word content 23
+          ▷ (✗ OutsideBytes ✗ short)
+          ▷ (version ↦
+              packed_nodes content 27 (#content) (version ≥ 7500) deepest
+                  ▷ ((nodes, _) ↦ nodes)
+                  ▷ (✗ OutsideBytes ✗ short));
+      False ↦ spoken_nodes (tokens (characters (lossy_text content)) []) [] deepest ▷ ((nodes, _) ↦
+          nodes))
+
+word : Array Byte × ℤ → ℤ ✗ OutsideBytes
+  content, at ↦ residue (load32 content at)
+
+long : Array Byte × ℤ → ℤ ✗ OutsideBytes
+  content, at ↦ residue (load64 content at)
+
+packed_nodes : Array Byte × ℤ × ℤ × Bool × ℤ → (List Node × ℤ) ✗ OutsideBytes
+  trust finishes
+  _, at, until, _, room              ↦ ([], at)   when at ≥ until ∨ room ≤ 0
+  content, at, until, is_wide, room  ↦ head_of content at is_wide ▷ ((after, count, size, from) ↦
+      after ≤ at ∨ after > until ▷ (
+          True  ↦ ([], from);
+          False ↦
+              values_at content (from + length) count ▷ (values ↦
+              packed_nodes content (from + length + size) after is_wide (room - 1) ▷ ((inside, _) ↦
+              packed_nodes content after until is_wide room ▷ ((rest, last) ↦
+              (Node (lossy_text (part content from length)) values inside ∷ rest, last))))
+              where length = residue (item_at content (from - 1))))
+
+head_of : Array Byte × ℤ × Bool → (ℤ × ℤ × ℤ × ℤ) ✗ OutsideBytes
+  content, at, True   ↦ (long content at, long content (at + 8), long content (at + 16), at + 25)
+  content, at, False  ↦ (word content at, word content (at + 4), word content (at + 8), at + 13)
+
+values_at : Array Byte × ℤ × ℤ → List Value ✗ OutsideBytes
+  shrinks _, _, left ↦ left
+  _, _, left         ↦ []   when left ≤ 0
+  content, at, left  ↦
+      value_at content at ▷ ((value, next) ↦ value ∷ values_at content next (left - 1))
+
+value_at : Array Byte × ℤ → (Value × ℤ) ✗ OutsideBytes
+  content, at ↦ residue (item_at content at) ▷ (
+      67   ↦ (Number (float (residue (item_at content (at + 1)))), at + 2);
+      89   ↦ (Number (small (residue (load16 content (at + 1)))), at + 3);
+      73   ↦ (Number (one_at content (at + 1) 105), at + 5);
+      70   ↦ (Number (one_at content (at + 1) 102), at + 5);
+      76   ↦ (Number (one_at content (at + 1) 108), at + 9);
+      68   ↦ (Number (one_at content (at + 1) 100), at + 9);
+      83   ↦ written content at;
+      82   ↦ written content at;
+      code ↦ array_at content (at + 1) code)
+
+written : Array Byte × ℤ → (Value × ℤ) ✗ OutsideBytes
+  content, at ↦ word content (at + 1) ▷ (size ↦ at + 5 + size > #content ▷ (
+      True  ✗ OutsideBytes;
+      False ↦ (Written (lossy_text (part content (at + 5) size)), at + 5 + size)))
+
+small : ℤ → F64
+  n ↦ float (n ≥ 32768 ▷ (True ↦ n - 65536; False ↦ n))
+
+one_at : Array Byte × ℤ × ℤ → F64 ✗ OutsideBytes
+  content, at, 105  ↦ word content at ▷ (n ↦ float (n ≥ 2147483648 ▷ (
+      True  ↦ n - 4294967296;
+      False ↦ n)))
+  content, at, 102  ↦ double (single_of_bits (load32 content at))
+  content, at, 108  ↦ long content at ▷ (n ↦ float (n ≥ 9223372036854775808 ▷ (
+      True  ↦ n - 18446744073709551616;
+      False ↦ n)))
+  content, at, 100  ↦ float_of_bits (load64 content at)
+  content, at, _    ↦ at < #content ▷ (
+      True  ↦ float (residue (item_at content at));
+      False ✗ OutsideBytes)
+
+width : ℤ → ℤ
+  108  ↦ 8
+  100  ↦ 8
+  105  ↦ 4
+  102  ↦ 4
+  _    ↦ 1
+
+array_at : Array Byte × ℤ × ℤ → (Value × ℤ) ✗ OutsideBytes
+  content, at, code ↦
+      (word content at, word content (at + 4), word content (at + 8)) ▷ ((count, coding, size) ↦
+          at + 12 + size > #content ∨ count * width code > most_bytes ▷ (
+              True  ✗ OutsideBytes;
+              False ↦ (coding = 1 ▷ (
+                      True  ↦ unpack_from (part content (at + 12) size) 0 (count * width code)
+                          ▷ (✗ _ ✗ OutsideBytes)
+                          ▷ ((made, _) ↦ made);
+                      False ↦ part content (at + 12) size))
+                  ▷ (body ↦ (
+                      Numbers
+                          (try_map (range 0 (count - 1)) (n ↦ one_at body (n * width code) code)),
+                      at + 12 + size))))
+
+tokens : List Char × List Token → List Token
+  trust finishes
+  [], done           ↦ reverse done
+  ';' ∷ rest, done   ↦ tokens (after_line rest) done
+  '"' ∷ rest, done   ↦ quoted rest [] ▷ ((text, next) ↦ tokens next (Quoted text ∷ done))
+  '{' ∷ rest, done   ↦ tokens rest (Opening ∷ done)
+  '}' ∷ rest, done   ↦ tokens rest (Closing ∷ done)
+  ',' ∷ rest, done   ↦ tokens rest (Comma ∷ done)
+  '\n' ∷ rest, done  ↦ tokens rest (Break ∷ done)
+  c ∷ rest, done     ↦ is_blank c ▷ (
+      True  ↦ tokens rest done;
+      False ↦ bare (c ∷ rest) [] ▷ ((word, next) ↦ next ▷ (
+          ':' ∷ more ↦ tokens more (Key word ∷ done);
+          _          ↦ tokens next (Digits word ∷ done))))
+
+after_line : List Char → List Char
+  '\n' ∷ rest  ↦ '\n' ∷ rest
+  _ ∷ rest     ↦ after_line rest
+  []           ↦ []
+
+quoted : List Char × List Char → Text × List Char
+  '"' ∷ rest, done  ↦ (text_of done, rest)
+  c ∷ rest, done    ↦ quoted rest (c ∷ done)
+  [], done          ↦ (text_of done, [])
+
+bare : List Char × List Char → Text × List Char
+  c ∷ rest, done  ↦ is_blank c ∨ any_of c ▷ (
+      True  ↦ (text_of done, c ∷ rest);
+      False ↦ bare rest (c ∷ done))
+  [], done        ↦ (text_of done, [])
+
+any_of : Char → Bool
+  c ↦ c = ',' ∨ c = '{' ∨ c = '}' ∨ c = ':' ∨ c = '\n' ∨ c = ';'
+
+is_blank : Char → Bool
+  c ↦ c = ' ' ∨ c = '\t' ∨ c = '\r'
+
+text_of : List Char → Text
+  backwards ↦ from_characters (reverse backwards)
+
+spoken_nodes : List Token × List Node × ℤ → (List Node × List Token) ✗ Text
+  trust finishes
+  [], done, _                  ↦ (reverse done, [])
+  Closing ∷ rest, done, _      ↦ (reverse done, rest)
+  Key name ∷ rest, done, room  ↦ room ≤ 0 ▷ (
+      True  ✗ "the file nests too deeply";
+      False ↦ spoken_values rest [] False ▷ ((values, next) ↦ next ▷ (
+          Opening ∷ inside ↦ spoken_nodes inside [] (room - 1) ▷ ((nodes, more) ↦
+              spoken_nodes more (Node name values nodes ∷ done) room);
+          _                ↦ spoken_nodes next (Node name values [] ∷ done) room)))
+  _ ∷ rest, done, room         ↦ spoken_nodes rest done room
+
+spoken_values : List Token × List Value × Bool → List Value × List Token
+  Digits word ∷ rest, done, _  ↦ spoken_values rest (said word ∷ done) False
+  Quoted word ∷ rest, done, _  ↦ spoken_values rest (Written word ∷ done) False
+  Comma ∷ rest, done, _        ↦ spoken_values rest done True
+  Break ∷ rest, done, True     ↦ spoken_values rest done True
+  rest, done, _                ↦ (reverse done, rest)
+
+said : Text → Value
+  word ↦ read_float word ▷ (x ↦ Number x; ✗ _ ↦ Written word)
+
+outline : Text → List (Text × ℤ × List Text)
+  text ↦ tree_of (bytes text) ▷ (
+      nodes ↦ flat_map nodes (node ↦
+          (node.name, #(numbers_of node), words_of node)
+              ∷ map node.nodes (one ↦ (one.name, #(numbers_of one), words_of one)));
+      ✗ _   ↦ [])
+
+test outline from "ASCII FBX 7.4, as Blender and Maya write it"
+  "; FBX 7.4.0 project file\nObjects:  {\n\tGeometry: 12, \"Geometry::\", \"Mesh\" {\n\t\tVertices: *3 {\n\t\t\ta: 0,1,\n2\n\t\t}\n\t}\n}\n"  ↦
+      [("Objects", 0, []), ("Geometry", 1, ["Geometry::", "Mesh"])]
+  "; FBX\nVertices: *2 {\n a: -1.5,2e3\n}\n"  ↦ [("Vertices", 2, ["*2"]), ("a", 2, [])]
