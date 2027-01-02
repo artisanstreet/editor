@@ -38,7 +38,7 @@ lines : Tones × State × List Row → List (Element Message)
   t, state, rows ↦ map rows (row ↦
       (box (frame {width = full, shrink = 0.0, padding = Sides none (Pixels row.gap) none none}) [block
           t state row])
-          {key = Some row.key})
+          {key = Some row.key, sleeps = True})
 
 block : Tones × State × Row → Element Message
   t, state, Row key _ shown ↦ shown ▷ (

@@ -52,7 +52,7 @@ use json (read, items_at)
 use plan (Kind)
 use screen (Room, still)
 use element (Stroke)
-use session (refreshed, nearing)
+use session (refreshed, drowsed, nearing)
 use session as session
 use geometry (Point)
 use editing (Edit)
@@ -304,7 +304,9 @@ each_touch : Post × Stage × Kept × List session.Input × session.Live State
   desk, stage, kept, inputs, live  ⇒
     (stage, kept, drawn, _) ←
         staged stage kept (view live.state) live.touched live.picked live.room Bytes []
-    live                    = refreshed live drawn ▷ (Some next ↦ next; None ↦ live)
+    live                    = refreshed live drawn ▷ (
+        Some next ↦ next;
+        None      ↦ drowsed live drawn True ▷ (Some next ↦ next; None ↦ live))
     live                    ← nearing drawn live.room.scale ▷ (
         Some message ↦ with_step desk live message;
         None         ↦ answer live)
