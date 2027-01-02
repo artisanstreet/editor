@@ -1,5 +1,6 @@
 gives sections, account_form, instruction
 
+use api/setting (setting_named)
 use client/icons (icon)
 use client/pages/settings/account/change (Change)
 use client/pages/settings/account/file (Local)
@@ -13,12 +14,12 @@ use client/pages/settings/account/wire (
     Deletion, Details, Enrollment, Method, Passkey, Profile, Session, Standing, has_many_methods,
     method_name, method_state, others)
 use client/pages/settings/carve (carve, middle, rest)
-use client/pages/settings/controls (say, told_problem)
+use client/pages/settings/controls (own_switch, say, told_problem)
 use client/pages/settings/kit (
     Face, Weight, about, actions, badge, block, button, card, dialog, edge_bands, field, label,
-    lettered, muted, row, ruled, stacked, title, value_row, wait_bar)
+    lettered, muted, row, ruled, stacked, switch, title, value_row, wait_bar)
 use client/pages/settings/requests (Problem)
-use client/pages/settings/searching (Body, Detail, Row, Section, section)
+use client/pages/settings/searching (Body, Detail, Row, Section, described, section)
 use client/pages/settings/state (SettingsMessage)
 use client/parts (behind, column, full, none, same)
 use client/portrait (pictured)
@@ -46,13 +47,13 @@ sections : Tones × State → List (Section (Element Message))
       _      ↦ is_local account ▷ (
           True  ↦ is_upgrading account ▷ (
               True  ↦ [upgrade t state account];
-              False ↦ [local t state account]);
+              False ↦ [local t state account, section (Some "Privacy") (Rows (sharing t state))]);
           False ↦ account.phase ▷ (
               SignedIn profile ↦ [
                   profile_section t state account profile,
                   ways t account profile,
                   sessions t account,
-                  policies t,
+                  policies t state,
                   access t account];
               _                ↦ [(section (Some "Sign in")
                   (Whole (card t [block (sign_in t state account [])])))
@@ -178,9 +179,22 @@ sessions : Tones × Account → Section (Element Message)
 
 others_hints = "devices sign out everywhere all"
 
-policies : Tones → Section (Element Message)
-  t ↦ section (Some "Privacy")
-      (Rows [line t "Policies" "legal terms service privacy policy" None (Some (policy_links t))])
+policies : Tones × State → Section (Element Message)
+  t, state ↦ section (Some "Privacy")
+      (Rows
+          (sharing t state
+              ⧺ [line t "Policies" "legal terms service privacy policy" None
+                  (Some (policy_links t))]))
+
+sharing : Tones × State → List (Row (Element Message))
+  t, state ↦ flat_map
+      [
+          ("share_usage", "telemetry analytics tracking"),
+          ("share_crashes", "telemetry error tracking")]
+      ((key, hints) ↦ setting_named key ▷ (
+          Some one ↦
+              [described one.label hints one.description WhenMatched (own_switch t state key)];
+          None     ↦ []))
 
 policy_links : Tones → Element Message
   t ↦ actions [
@@ -210,6 +224,10 @@ local : Tones × State × Account → Section (Element Message)
                   (Some
                       (button t "local upgrade" Primary (Words "Upgrade to Artisan Cloud") True
                           (act GoingOnline)))
+              ∷ described "Marketplace" ""
+                  "Allow online searches and downloads without an Artisan account." WhenMatched
+                  (switch t "local marketplace" (account.local = Active True) True
+                      (act AllowingMarketplace))
               ∷ (account.last ▷ (
                   Some why ↦ [Beside (block (told_problem t state why []))];
                   None     ↦ []))))

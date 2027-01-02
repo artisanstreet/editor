@@ -135,6 +135,7 @@ AccountMessage = Glimpsing
                ⊎ StayingLocal
                ⊎ LeavingLocal
                ⊎ SettledIn
+               ⊎ AllowingMarketplace
                ⊎ Remembered {saved : Saved, device : Text}
                ⊎ Unrestored Text
                ⊎ Unlocked (Maybe Text)
@@ -476,6 +477,9 @@ taken : Account × AccountMessage → Account × List AccountErrand
   account, LeavingLocal                     ↦ account.local = SettingUp ▷ (
       True  ↦ living account Online;
       False ↦ (account, []))
+  account, AllowingMarketplace              ↦ account.local ▷ (
+      Active allows ↦ living account (Active (¬ allows));
+      _             ↦ (account, []))
   account, SettledIn                        ↦ (account.local, account.phase) ▷ (
       (SettingUp, _)            ↦ living account (Active False);
       (Upgrading _, SignedIn _) ↦ living account Online;
