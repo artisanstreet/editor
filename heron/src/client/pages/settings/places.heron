@@ -1,4 +1,4 @@
-gives Place ⊎, label, hints, tools, needs_forge
+gives Place ⊎, label, hints, tools, catalogue, needs_forge, is_available, is_part_of_general
 
 use api/engine (EngineId, display_name)
 use client/pages/settings/glyphs as glyphs
@@ -8,12 +8,18 @@ Place = General
       ⊎ Account
       ⊎ About
       ⊎ Computers
+      ⊎ RemoteDesktops
+      ⊎ Experiments
       ⊎ Threads
       ⊎ GlobalPrompt
       ⊎ Memory
       ⊎ Servers
       ⊎ Skills
       ⊎ Browser
+      ⊎ Appearance
+      ⊎ Streaming
+      ⊎ Notifications
+      ⊎ Performance
       ⊎ ModelOptions
       ⊎ OfEngine EngineId
 
@@ -22,6 +28,8 @@ tools : List (Place × Drawing) = [
     (Account, glyphs.user),
     (About, glyphs.info),
     (Computers, glyphs.laptop),
+    (RemoteDesktops, glyphs.terminal),
+    (Experiments, glyphs.terminal),
     (Threads, glyphs.messages),
     (GlobalPrompt, glyphs.file_text),
     (Memory, glyphs.brain),
@@ -29,11 +37,35 @@ tools : List (Place × Drawing) = [
     (Skills, glyphs.tool),
     (Browser, glyphs.world)]
 
+catalogue : List Place = [
+    General, Account, About, Computers, RemoteDesktops, Experiments, Threads, GlobalPrompt, Memory,
+    Servers, Skills, Browser]
+
+is_available : Place × Bool → Bool
+  Threads, is_daemon       ↦ ¬ is_daemon
+  GlobalPrompt, is_daemon  ↦ ¬ is_daemon
+  Streaming, is_daemon     ↦ ¬ is_daemon
+  _, _                     ↦ True
+
+is_part_of_general : Place → Bool
+  Appearance     ↦ True
+  Streaming      ↦ True
+  Notifications  ↦ True
+  Performance    ↦ True
+  ModelOptions   ↦ True
+  _              ↦ False
+
 label : Place → Text
   General          ↦ "General"
   Account          ↦ "Account"
   About            ↦ "About"
   Computers        ↦ "Computers"
+  RemoteDesktops   ↦ "Remote Desktops"
+  Experiments      ↦ "Experiments"
+  Appearance       ↦ "Appearance"
+  Streaming        ↦ "Text Streaming"
+  Notifications    ↦ "Notifications"
+  Performance      ↦ "Performance"
   Threads          ↦ "Threads"
   GlobalPrompt     ↦ "Global Prompt"
   Memory           ↦ "Memory"
@@ -48,19 +80,26 @@ hints : Place → Text
   Account         ↦ "profile identity avatar"
   About           ↦ "version"
   Computers       ↦ "machines forges"
+  RemoteDesktops  ↦ "screen sharing"
+  Experiments     ↦ "daemon mode"
   Threads         ↦ "conversations agents"
   GlobalPrompt    ↦ "system instructions"
   Memory          ↦ "memories remember recall forget"
   Servers         ↦ "tools extensions"
   Skills          ↦ "extensions marketplace"
   Browser         ↦ "extensions helium chrome edge brave chromium tabs"
-  ModelOptions    ↦ ""
   OfEngine Codex  ↦ "engine harness codex openai"
   OfEngine _      ↦ "engine harness"
+  _               ↦ ""
 
 needs_forge : Place → Bool
-  General    ↦ False
-  Account    ↦ False
-  About      ↦ False
-  Computers  ↦ False
-  _          ↦ True
+  General         ↦ False
+  Account         ↦ False
+  About           ↦ False
+  Computers       ↦ False
+  RemoteDesktops  ↦ False
+  Appearance      ↦ False
+  Streaming       ↦ False
+  Notifications   ↦ False
+  Performance     ↦ False
+  _               ↦ True

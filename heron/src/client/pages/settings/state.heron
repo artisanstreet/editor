@@ -1,4 +1,4 @@
-gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, rolled_up, open_form,
+gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, rolled_up, place_in, runs_daemon, open_form,
     holds_escape, awaits_folder
 
 use client/forge/book (Book)
@@ -6,8 +6,9 @@ use api/change (Change)
 use client/pages/settings/archive/state as archives
 use client/pages/settings/engines/commands (EngineCommand)
 use client/pages/settings/engines/state as engine
+use client/pages/settings/desktops/state as desktop
 use client/pages/settings/memories/state as memory
-use client/pages/settings/places (Place, tools)
+use client/pages/settings/places (Place, is_available, tools)
 use client/pages/settings/prompt/state as prompts
 use client/pages/settings/options/state as option
 use client/pages/computers/state as computers
@@ -34,6 +35,7 @@ SettingsState   = SettingsState {
     menu : Maybe Text,
     told : Maybe Text,
     writes : Writes,
+    mapping : desktop.Mapping,
     archive : archives.Archive,
     prompt : prompts.Prompt,
     memories : memory.Memories,
@@ -54,6 +56,7 @@ SettingsMessage = Left
                 ⊎ Telling Text
                 ⊎ Setting Text Json
                 ⊎ Waved Text
+                ⊎ InDesktops desktop.DesktopsMessage
                 ⊎ InArchive archives.ArchiveMessage
                 ⊎ InPrompt prompts.PromptMessage
                 ⊎ InMemories memory.MemoriesMessage
@@ -84,7 +87,7 @@ SettingsErrand  = Call Request
                 ⊎ ForAccount owner.AccountErrand
                 ⊎ ForRoster computers.ComputersErrand
 
-first : SettingsState = SettingsState General "" [] None None no_writes archives.first prompts.first
+first : SettingsState = SettingsState General "" [] None None no_writes desktop.Resting archives.first prompts.first
     memory.first skill.first server.first engine.first None browser.first about.first owner.first
     machine.first
 
@@ -108,6 +111,14 @@ everywhere : SettingsState → SettingsState × List SettingsErrand
           True  ↦ with_account kept (owner.step kept.account owner.Glimpsing);
           False ↦ entered kept place))
       ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+runs_daemon : SettingsState × Book → Bool
+  state, book ↦ book.is_reached ∧ shown state.writes book.settings "daemon_enabled" = Some (Flag True)
+
+place_in : SettingsState × Book → Place
+  state, book ↦ is_available state.place (runs_daemon state book) ▷ (
+      True  ↦ state.place;
+      False ↦ Experiments)
 
 with_archive : SettingsState × (archives.Archive × List Request)
     → SettingsState × List SettingsErrand
@@ -220,7 +231,8 @@ step : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List
       _        ↦ (next, errands)))
 
 taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × List SettingsErrand
-  state, _, _, Left                       ↦ (state {menu = None, told = None}, [])
+  state, _, _, Left                       ↦ (state {menu = None, told = None, mapping = desktop.Resting}, [])
+  state, _, _, InDesktops _ ↦ (state, [])
   state, book, _, Backed                  ↦ backed state book
   state, _, _, Went place                 ↦ entered
       (state {
@@ -229,6 +241,7 @@ taken : SettingsState × Book × ℤ × SettingsMessage → SettingsState × Lis
           widened = [],
           menu = None,
           told = None,
+          mapping = desktop.Resting,
           rule = None,
           engines = engine.left state.engines})
       place

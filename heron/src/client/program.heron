@@ -8,9 +8,11 @@ use client/forge/places (Noting, turned_to_host)
 use client/pages/settings/account/errands as accounts
 use client/pages/settings/account/errands (Accounting)
 use client/pages/settings/account/state (AccountErrand)
+use client/pages/settings/desktops/state as desktops
+use client/pages/settings/desktops/state (is_recording)
 use client/pages/settings/state (SettingsErrand, SettingsMessage)
 use client/forge/joining (Joining, joined, owner_of)
-use client/preferences (Keeping, preferences_in, preference_kept)
+use client/preferences (Keeping, DeviceTrouble, preferences_in, preference_kept)
 use client/shell (view)
 use client/sidebar/fold as folds
 use client/sidebar/fold (Nudge)
@@ -72,6 +74,11 @@ service : Errand → Maybe SystemAsk
   _                                ↦ None
 
 struck : State × Stroke → Maybe Message
+  state, stroke ↦ state.settings ∧ is_recording state.pages.settings.mapping ▷ (
+      True  ↦ Some (Paged (ToSettings (InDesktops (desktops.Struck stroke))));
+      False ↦ claimed state stroke)
+
+claimed : State × Stroke → Maybe Message
   state, stroke ↦ shortcut state stroke ▷ (
       Some message ↦ Some message;
       None         ↦ plainly_struck state stroke)
@@ -134,9 +141,7 @@ connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 need
     ← post news (Owned owner)
     zone      ← zone_here ()
     ← post news (Zoned zone)
-    ← preferences_in folder ▷ (
-        found ⇒ post news (Preferred found);
-        ✗ why ⇒ post news (Heard (Refused why)))
+    ← reread folder news
     for_shelf ← mailbox ()
     _         ← start (tended_shelf folder for_shelf news (told ↦ Shelf told))
     desk      ← manned folder ae for_shelf news
@@ -174,6 +179,9 @@ handed : Desk × Errand × Mailbox Message → Task Desk needs Connecting
   desk, Prefer key value, news ⇒
     ← preferred desk.folder key value news
     ! desk
+  desk, Reread, news ⇒
+    ← reread desk.folder news
+    ! desk
   desk, MoveTo host, news ⇒
     _    ← turned_to_host desk.folder host ▷ (
         _     ⇒ answer ();
@@ -206,8 +214,18 @@ desk_at : Text × Mailbox Message → accounts.Desk
 
 preferred : Text × Text × Json × Mailbox Message → Task 𝟙 needs Keeping
   folder, key, value, news ⇒ ⇒ preference_kept folder key value ▷ (
-      _     ⇒ answer ();
-      ✗ why ⇒ post news (Heard (Refused why)))
+      _     ⇒ post news PreferenceKept;
+      ✗ why ⇒ unkept folder why news)
+
+unkept : Text × Text × Mailbox Message → Task 𝟙 needs read_bytes
+  folder, why, news ⇒
+    ← reread folder news
+    ⇒ preferences_in folder ▷ (_ ⇒ post news (PreferenceTroubled (Unsaved why)); ✗ _ ⇒ answer ())
+
+reread : Text × Mailbox Message → Task 𝟙 needs read_bytes
+  folder, news ⇒ ⇒ preferences_in folder ▷ (
+      found ⇒ post news (Preferred found);
+      ✗ why ⇒ post news (PreferenceTroubled (Unreadable why)))
 
 refused : ∀ A. Mailbox Message × Text → Task (Maybe A)
   news, why ⇒

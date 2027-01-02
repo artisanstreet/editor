@@ -1,10 +1,12 @@
-gives Keeping, preferences_in, preference_kept
+gives Keeping, DeviceTrouble ⊎, preferences_in, preference_kept
 
 use files/members (members_in, members_kept)
 use files/members as members
 use std/format/json (Json)
 
 ports Keeping = members.Keeping
+
+DeviceTrouble = Unreadable Text ⊎ Unsaved Text
 
 file_in : Text → Text
   folder ↦ folder ⧺ "/settings.json"

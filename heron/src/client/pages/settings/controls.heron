@@ -7,7 +7,7 @@ use client/icons (icon)
 use client/pages/pages (PageMessage)
 use client/pages/settings/kit (Line, gear, picker, switch, trouble)
 use client/pages/settings/requests (Problem)
-use client/pages/settings/state (SettingsMessage)
+use client/pages/settings/state (SettingsMessage, runs_daemon)
 use client/pages/settings/writes (shown)
 use client/parts (full, none, blank, growing, pressing)
 use client/shapes (pane)
@@ -37,7 +37,7 @@ forge_switch : Tones × State × Text → Element Message
       where is_lit = is_switched state key
 
 is_daemon : State → Bool
-  state ↦ state.book.is_reached ∧ is_switched state "daemon_enabled"
+  state ↦ runs_daemon state.pages.settings state.book
 
 own_switch : Tones × State × Text → Element Message
   t, state, key ↦

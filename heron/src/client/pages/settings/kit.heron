@@ -12,7 +12,7 @@ use client/pages/settings/carve (
 use client/pages/settings/glyphs as glyphs
 use client/shapes (pane)
 use client/state (Message)
-use client/theme (Tones, tones, raised, veiled, white, black, picking, rest_shade, sheet_shade)
+use client/theme (Tones, raised, veiled, white, black, picking, rest_shade, sheet_shade)
 use client/words as words
 use colour (Colour, in_bytes)
 use element (
@@ -451,7 +451,7 @@ typed : Tones × Text × Text × Text × Bool × Lettering × (Text → Message)
               content = Field (Entry {
                   value,
                   hint,
-                  hint_ink = Some (in_bytes (tones t.mode).faint),
+                  hint_ink = Some (in_bytes t.faint),
                   folds,
                   edited,
                   sent,

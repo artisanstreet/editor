@@ -61,6 +61,7 @@ Errand = Load
        ⊎ Amend Text Amendment
        ⊎ Forget Text
        ⊎ Prefer Text Json
+       ⊎ Reread
        ⊎ ForPage PageErrand
        ⊎ Seen Text ℤ
        ⊎ Survey
