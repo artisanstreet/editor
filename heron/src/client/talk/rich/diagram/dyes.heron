@@ -1,10 +1,10 @@
-gives ink_in, dress_in, styled, pure_hue
+gives ink_in, dress_in, styled, pure_hue, chart_ink
 
 use client/talk/paints (Tint, tint_in)
 use client/talk/rich/diagram/graph/model (Dress, bare)
 use client/talk/rich/diagram/scene (Ink)
 use client/talk/rich/diagram/source (calm, pieces)
-use std/data/list (flat_map)
+use std/data/list (flat_map, item)
 use std/data/map (Map, find, map_from)
 use std/number/float (maximum, minimum, read_float)
 use std/text/text (split, trim, words, without_end)
@@ -190,3 +190,12 @@ pure_hue : ℤ × F64 → Ink
       where lane = (from ↦
                 float ((from * 30 + hue) mod 360) / 30.0 ▷ (k ↦
                 light - (1.0 - light) * maximum (-1.0) (minimum (minimum (k - 3.0) (9.0 - k)) 1.0)))
+
+chart_palette : List Text = [
+    "#4e79a7", "#f28e2c", "#e15759", "#76b7b2", "#59a14f", "#edc949", "#af7aa1", "#ff9da7",
+    "#9c755f", "#bab0ab"]
+
+chart_ink : ℤ → Ink
+  n ↦ item chart_palette (n mod 10) ▷ (
+      Some hex ↦ ink_in hex ▷ (Some ink ↦ ink; None ↦ Node);
+      None     ↦ Node)

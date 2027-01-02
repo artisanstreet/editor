@@ -1,9 +1,10 @@
-gives Ink ⊎, Stroke ⊎, Anchor ⊎, Shape ⊎, Scene ⊎, moved, scaled, framed, lettered, folded, line,
-    thin, plated, disc, said, ranging, extent
+gives Ink ⊎, Toning ⊎, Stroke ⊎, Anchor ⊎, Shape ⊎, Scene ⊎, moved, scaled, framed, lettered,
+    folded, line, thin, plated, disc, said, ranging, extent, swung
 
 use client/talk/rich/diagram/lettering (Words, is_divider, span_of_text)
 use geometry (Point, Rect)
 use std/data/list (flat_map, numbered)
+use std/number/elementary (cos, pi, sin)
 use std/number/float (maximum, minimum)
 use vector/path (Command)
 
@@ -20,11 +21,17 @@ Ink    = Node
        ⊎ Own {red : F64, green : F64, blue : F64, alpha : F64}
        ⊎ Faded Ink F64
        ⊎ Blend Ink Ink
+       ⊎ Toned Ink (List Toning)
+       ⊎ Against Ink
+Toning = Spun F64
+       ⊎ Pulled {full : F64, light : F64, by : F64}
+       ⊎ Forced {hue : F64, least : F64, low : F64, high : F64}
 Stroke = Stroke {ink : Ink, width : F64, dashes : List F64}
 Anchor = Starting ⊎ Middle ⊎ Ending
 Shape  = Slab {place : Rect, radius : F64, fill : Maybe Ink, edge : Maybe Stroke}
        ⊎ Trail {path : List Command, fill : Maybe Ink, edge : Maybe Stroke}
        ⊎ Word {text : Text, at : Point, anchor : Anchor, size : F64, ink : Ink, weight : ℤ}
+       ⊎ Swung {degrees : F64, about : Point, shapes : List Shape}
 Scene  = Scene {width : F64, height : F64, shapes : List Shape}
 
 line : Ink × F64 → Maybe Stroke
@@ -50,13 +57,16 @@ scaled : List Shape × F64 × F64 × F64 → List Shape
   shapes, size, x, y ↦ map shapes (shape ↦ placed shape size x y)
 
 placed : Shape × F64 × F64 × F64 → Shape
-  shape, size, x, y ↦ shape ▷ (
+  trust finishes
+  shape, size, x, y  ↦ shape ▷ (
       Slab (Rect a b wide tall) radius fill edge ↦ Slab
           (Rect (a * size + x) (b * size + y) (wide * size) (tall * size)) (radius * size) fill
           (sized edge);
       Trail path fill edge                       ↦ Trail (map path (led at size)) fill (sized edge);
       Word text from anchor points ink weight    ↦
-          Word text (at from) anchor (points * size) ink weight)
+          Word text (at from) anchor (points * size) ink weight;
+      Swung degrees about shapes                 ↦
+          Swung degrees (at about) (map shapes (inner ↦ placed inner size x y)))
       where at    = ((a, b) ↦ (a * size + x, b * size + y)),
             sized = (edge ↦ edge ▷ (
                 Some (Stroke ink width dashes) ↦
@@ -109,7 +119,8 @@ ranging : F64 × F64 × F64 → F64
   x, low, high ↦ maximum low (minimum high x)
 
 extent : List Shape → Rect
-  shapes ↦ fold shapes None (found, shape ↦ shape ▷ (
+  trust finishes
+  shapes  ↦ fold shapes None (found, shape ↦ shape ▷ (
           Slab (Rect x y wide tall) _ _ _  ↦
               stretched (stretched found (x, y)) (x + wide, y + tall);
           Trail path _ _                   ↦ fold path found (most, command ↦ command ▷ (
@@ -122,7 +133,9 @@ extent : List Shape → Rect
           Word text (x, y) anchor size _ _ ↦
               span_of_text text size ▷ (wide ↦
               (x - (anchor ▷ (Starting ↦ 0.0; Middle ↦ wide / 2.0; Ending ↦ wide))) ▷ (left ↦
-              stretched (stretched found (left, y - size)) (left + wide, y + size * 0.25)))))
+              stretched (stretched found (left, y - size)) (left + wide, y + size * 0.25)));
+          Swung degrees about inner        ↦ fold (corners (extent inner)) found (most, corner ↦
+              stretched most (swung degrees about corner))))
       ▷ (
           Some (left, top, right, low) ↦ Rect left top (right - left) (low - top);
           None                         ↦ Rect 0.0 0.0 0.0 0.0)
@@ -131,3 +144,11 @@ stretched : Maybe (F64 × F64 × F64 × F64) × Point → Maybe (F64 × F64 × F
   Some (left, top, right, low), (x, y)  ↦
       Some (minimum left x, minimum top y, maximum right x, maximum low y)
   None, (x, y)                          ↦ Some (x, y, x, y)
+
+corners : Rect → List Point
+  Rect x y wide tall ↦ [(x, y), (x + wide, y), (x, y + tall), (x + wide, y + tall)]
+
+swung : F64 × Point × Point → Point
+  degrees, (ax, ay), (x, y) ↦ degrees * pi / 180.0 ▷ (turn ↦ (
+      ax + (x - ax) * cos turn - (y - ay) * sin turn,
+      ay + (x - ax) * sin turn + (y - ay) * cos turn))

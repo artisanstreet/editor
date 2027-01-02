@@ -4,13 +4,14 @@ use client/parts (at, behind, growing, same)
 use client/shapes (rounded)
 use client/state (Message)
 use client/talk/rich/diagram/scene (Anchor, Ink, Scene, Shape, Stroke, scaled)
+use client/talk/rich/diagram/tones (contrasting, toned)
 use client/talk/rich/handling (Handling, width_in)
 use client/talk/rich/notes (sized)
 use client/talk/rich/tile (series)
 use client/theme (Mode, Tones, slab, veiled)
 use client/words as words
-use colour (Colour)
-use element (Element, Mark, Paint, Tall, box, phrase)
+use colour (Colour, encoded)
+use element (Element, Mark, Paint, Tall, Tilt, box, phrase)
 use flex (Pack)
 use geometry (Point, Rect)
 use layout (Frame, Length, frame)
@@ -33,7 +34,8 @@ diagram_view : Tones × Handling × Text × Scene → Element Message
                 ((tall - scene.height * zoom) / 2.0)
 
 marks_of : Tones × Shape → List Mark
-  t, shape ↦ shape ▷ (
+  trust finishes
+  t, shape  ↦ shape ▷ (
       Slab place radius fill edge ↦ minimum radius (minimum place.width place.height / 2.0)
           ▷ (round ↦
               (fill ▷ (Some ink ↦ [Plate place (same round) (Solid (dyed t ink))]; None ↦ []))
@@ -43,7 +45,8 @@ marks_of : Tones × Shape → List Mark
       Trail path fill edge        ↦ (fill ▷ (
               Some ink ↦ [Traced path (Filled True) (Solid (dyed t ink))];
               None     ↦ [])) ⧺ outlined t path edge;
-      Word _ _ _ _ _ _            ↦ [])
+      Word _ _ _ _ _ _            ↦ [];
+      Swung degrees about inner   ↦ [Tilted degrees about (flat_map inner (one ↦ marks_of t one))])
 
 outlined : Tones × List Command × Maybe Stroke → List Mark
   t, path, edge ↦ edge ▷ (
@@ -72,7 +75,8 @@ shifted : List Command × Point → List Command
 reach = 1000.0
 
 written : Tones × Shape → List (Element Message)
-  t, shape ↦ shape ▷ (
+  trust finishes
+  t, shape  ↦ shape ▷ (
       Word text (x, y) anchor size ink weight ↦ [box
           (frame {
               width = Pixels reach,
@@ -86,7 +90,20 @@ written : Tones × Shape → List (Element Message)
               weight = Some weight,
               spacing = Some 0.0,
               flowing = Some Single})]];
+      Swung degrees about inner               ↦ flat_map inner (one ↦ one ▷ (
+          Word _ at anchor size _ _ ↦ map (written t one) (written_word ↦
+              tilted written_word degrees (pivot about at anchor size));
+          _                         ↦ []));
       _ ↦ [])
+
+pivot : Point × Point × Anchor × F64 → Point
+  (x, y), (at_x, at_y), anchor, size ↦ (
+      (anchor ▷ (Starting ↦ 0.0; Middle ↦ 0.5; Ending ↦ 1.0)) + (x - at_x) / reach,
+      (y - at_y + size * 1.1) / (size * 1.5))
+
+tilted : Element Message × F64 × Point → Element Message
+  element, degrees, about ↦
+      element {look = (touch ↦ (element.look touch) {tilt = Some (Tilt degrees about)})}
 
 dyed : Tones × Ink → Colour
   t, ink ↦ ink ▷ (
@@ -106,4 +123,11 @@ dyed : Tones × Ink → Colour
       Hue n             ↦ series t (n mod 8);
       Own red green blue alpha ↦ Srgba red green blue alpha;
       Blend first _     ↦ dyed t first;
+      Toned inner steps ↦ over (dyed t inner) (colour ↦ toned colour steps);
+      Against inner     ↦ over (dyed t inner) contrasting;
       Faded inner share ↦ veiled (dyed t inner) share)
+
+over : Colour × (F64 × F64 × F64 → F64 × F64 × F64) → Colour
+  colour, change ↦
+      encoded colour ▷ ((red, green, blue, _) ↦
+      change (red, green, blue) ▷ ((r, g, b) ↦ Srgba r g b 1.0))
