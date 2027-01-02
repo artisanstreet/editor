@@ -455,6 +455,26 @@ pub enum SignInState {
     },
 }
 
+impl SignInState {
+    #[must_use]
+    pub const fn credits(&self) -> Option<u32> {
+        match self {
+            Self::SignedIn {
+                plan: Some(PlanReading::Known { plan }),
+                ..
+            } => match plan.capacity() {
+                Capacity::Credits(credits) => Some(credits),
+                Capacity::Unpooled => None,
+            },
+            Self::SignedIn { .. }
+            | Self::Unknown
+            | Self::SignedOut
+            | Self::LoggingIn { .. }
+            | Self::Failed { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum PlanReading {
