@@ -7,6 +7,7 @@ use client/forge/courier (Errand, Couriering, couriered, pause)
 use client/forge/link (Link)
 use std/number/integer (smaller)
 use client/forge/places (Noting, turned_to_host, host_dropped)
+use client/pages/settings/about/state as about
 use client/pages/settings/account/errands as accounts
 use client/pages/settings/account/errands (Accounting)
 use client/pages/settings/account/state (AccountErrand, AccountMessage)
@@ -59,6 +60,7 @@ editor : Program State Message Errand =
         moves = (state ↦ folds.is_moving state.sidebar),
         passed = (now ↦ Some (Beating now)),
         fronted = (is_front ↦ Some (Fronted is_front)),
+        placed = (path ↦ Some (Paged (ToSettings (InAbout (about.PlaceChosen path))))),
         called = (tag ↦ Some (Called tag)),
         zoom = scale_in}
 

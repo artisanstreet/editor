@@ -1,5 +1,5 @@
 gives Build ⊎, Export ⊎, About ⊎, AboutMessage ⊎, AboutErrand ⊎, first, step, build_in, identifier,
-    report, awaits_folder
+    report, file_name
 
 use api/engine (display_name)
 use api/install (InstallState)
@@ -9,28 +9,27 @@ use std/data/list (flat_map)
 use std/text/text (holds, split_once)
 
 Build        = Bundled Text ⊎ Loose
-Export       = Untried ⊎ Choosing ⊎ Saving ⊎ Saved ⊎ Unsaved Problem
+Export       = Untried ⊎ Saving ⊎ Saved ⊎ Unsaved Problem
 About        = About {build : Build, export : Export, licence : Maybe Text}
-AboutMessage = Learnt Build ⊎ Exporting ⊎ FolderChosen Text ⊎ Exported (Maybe Text) ⊎ Reading Text
-AboutErrand  = ReadBuild ⊎ ChooseFolder ⊎ SaveReport Text
+AboutMessage = Learnt Build ⊎ Exporting ⊎ PlaceChosen Text ⊎ Exported (Maybe Text) ⊎ Reading Text
+AboutErrand  = ReadBuild ⊎ ChoosePlace ⊎ SaveReport Text
+
+file_name = "artisan-diagnostics.txt"
 
 first : About = About Loose Untried None
 
 step : About × AboutMessage → About × List AboutErrand
-  about, Learnt build         ↦ (about {build}, [])
-  about, Exporting            ↦ (about {export = Choosing}, [ChooseFolder])
-  about, FolderChosen folder  ↦ (about {export = Saving}, [SaveReport folder])
-  about, Exported trouble     ↦ (
+  about, Learnt build       ↦ (about {build}, [])
+  about, Exporting          ↦ (about {export = Untried}, [ChoosePlace])
+  about, PlaceChosen place  ↦ (about {export = Saving}, [SaveReport place])
+  about, Exported trouble   ↦ (
       about {
           export = trouble ▷ (
               None     ↦ Saved;
               Some why ↦ Unsaved (Problem "Couldn't save the diagnostics file." (Some why)))},
       [])
-  about, Reading name         ↦
+  about, Reading name       ↦
       (about {licence = about.licence = Some name ▷ (True ↦ None; False ↦ Some name)}, [])
-
-awaits_folder : About → Bool
-  about ↦ about.export = Choosing
 
 build_in : Text → Build
   plist ↦ split_once plist "<key>CFBundleShortVersionString</key>" ▷ (

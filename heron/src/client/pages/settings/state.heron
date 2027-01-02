@@ -1,5 +1,5 @@
 gives SettingsState ⊎, SettingsMessage ⊎, SettingsErrand ⊎, Form ⊎, first, opened, step, rolled_up,
-    place_in, runs_daemon, open_form, holds_escape, awaits_folder
+    place_in, runs_daemon, open_form, holds_escape
 
 use client/forge/book (Book)
 use api/change (Change)
@@ -175,9 +175,6 @@ watched : (SettingsState × List SettingsErrand) × Bool × Book → SettingsSta
 called : List Request → List SettingsErrand
   requests ↦ map requests (request ↦ Call request)
 
-awaits_folder : SettingsState → Bool
-  state ↦ state.place = About ∧ about.awaits_folder state.about
-
 holds_escape : SettingsState × Book → Bool
   state, book ↦ state.menu ≠ None ∨ open_form state book ≠ NoForm
 
@@ -230,10 +227,10 @@ with_about : SettingsState × Book × (about.About × List about.AboutErrand)
   state, book, (known, errands) ↦ (
       state {about = known},
       map errands (errand ↦ errand ▷ (
-          about.ReadBuild         ↦ ReadBuild;
-          about.ChooseFolder      ↦ Ask PickFolder;
-          about.SaveReport folder ↦
-              SaveReport folder (about.report known.build book.forge book.engines))))
+          about.ReadBuild        ↦ ReadBuild;
+          about.ChoosePlace      ↦ Ask (PickPlace about.file_name);
+          about.SaveReport place ↦
+              SaveReport place (about.report known.build book.forge book.engines))))
 
 with_engines : SettingsState × (engine.Engines × List Request) → SettingsState × List SettingsErrand
   state, (engines, requests) ↦ (state {engines}, called requests)
