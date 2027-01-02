@@ -21,7 +21,7 @@ use item (Decision, Status)
 use models/rules (Axis)
 use client/pages/pages (Page, PageMessage)
 use client/pages/usage/history (buckets_from)
-use client/pages/usage/state (UsageMessage)
+use client/pages/usage/state as usage
 use std/time/zone (utc, zone_from_bytes)
 use client/state (State, Place, Menu, Message, first, step, config_here, asked_here, sheet_of)
 use json (read)
@@ -184,7 +184,7 @@ with_step : Post × session.Live State × Message → Task (session.Live State) 
 answering : Post × Maybe Text × List EngineId × State → Task State needs Rehearsing
   _, _, [], state                  ⇒ ! state
   desk, why, engine ∷ rest, state  ⇒
-    state ← stepped desk state (Paged (ToUsage (Refreshed engine why)))
+    state ← stepped desk state (Paged (ToUsage (usage.Refreshed engine why)))
     ⇒ answering desk why rest state
 
 performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehearsing
@@ -200,8 +200,8 @@ performed : Post × (Text × Text) × State → Task State ✗ Text needs Rehear
     rows ← kept_file place
     zone ← "/etc/localtime" @ read_bytes ▷ (✗ _ ✗ "no time zone")
     ⇒ stepped desk state
-        (Paged (ToUsage (Counted (zone_from_bytes zone ▷ (✗ _ ↦ utc)) (buckets_from rows))))
-  desk, ("uncounted", why), state    ⇒ ⇒ stepped desk state (Paged (ToUsage (Uncounted why)))
+        (Paged (ToUsage (usage.Counted (zone_from_bytes zone ▷ (✗ _ ↦ utc)) (buckets_from rows))))
+  desk, ("uncounted", why), state    ⇒ ⇒ stepped desk state (Paged (ToUsage (usage.Uncounted why)))
   desk, ("refreshed", why), state    ⇒ ⇒ answering desk (why = "" ▷ (True ↦ None; False ↦ Some why))
       state.pages.usage.refreshing state
   desk, ("open", title), state       ⇒ ⇒ opening desk title state
