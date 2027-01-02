@@ -10,6 +10,7 @@ use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
+use client/talk/outline (markers_from)
 use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
 use client/forge/link (Link, Linking, asked, listening, sent)
@@ -28,6 +29,7 @@ Errand = Load
        ⊎ Open Text
        ⊎ Older {thread : Text, before : ℤ, count : ℤ}
        ⊎ Fetch Text WorkSpan
+       ⊎ Skim Text
        ⊎ Say {thread : Text, text : Text, config : Maybe Config}
        ⊎ Begin {project : Text, config : Config, text : Text}
        ⊎ Halt Text
@@ -218,6 +220,9 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Fetch thread span ⇒
     value ← asked desk.link (work_path thread span)
     ! page_from value ▷ (page ↦ Some (Fetched thread span page); ✗ Unfit path why ✗ unfit path why)
+  desk, Skim thread ⇒
+    value ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector")
+    ! Some (Skimmed thread (markers_from value))
   desk, Say thread text config ⇒
     id ← fresh_id ()
     _  ← sent desk.link "POST" ("/threads/" ⧺ thread ⧺ "/messages") (message id text config)

@@ -16,7 +16,11 @@ use client/shell (view)
 use api/engine (EngineId)
 use api/model (new_model)
 use client/models/offers (chosen_for)
-use content (Rows)
+use content (Rows, inline_text)
+use client/talk/outline (Marker)
+use client/talk/turns (opens_turn)
+use api/thread (StoredItem)
+use item as said
 use item (Decision, Status)
 use models/rules (Axis)
 use client/pages/pages (Page, PageMessage)
@@ -33,7 +37,7 @@ use geometry (Point)
 use editing (Edit)
 use stage
 use std/data/bytes (lossy_text)
-use std/data/list (find_first, drop, range)
+use std/data/list (find_first, flat_map, drop, range)
 use std/data/map (values)
 use std/format/json (Json)
 use std/number/float (read_float)
@@ -364,7 +368,17 @@ pictured : State × Json × Json × Text → State ✗ Text
   state, book, page, ""      ↦ state {book = book_in book}
   state, book, page, thread  ↦ state {
       place = Reading thread,
-      book = heard (turned_to (book_in book) thread) (Opened thread (page_in page))}
+      book = heard (heard (turned_to (book_in book) thread) (Opened thread (page_in page)))
+          (Skimmed thread (flat_map (page_in page).items marked))}
+
+marked : StoredItem → List Marker
+  item ↦ (opens_turn item, item.kind) ▷ (
+      (True, said.UserMessage {text}) ↦ inline_text text ▷ (
+          Some words ↦ [Marker item.id item.position (split_once words "\n" ▷ (
+              Some (line, _) ↦ line;
+              None           ↦ words))];
+          None       ↦ []);
+      _                               ↦ [])
 
 book_in : Json → Book ✗ Text
   value ↦ book_from value ▷ (✗ Unfit path why ✗ (why ⧺ " at " ⧺ join path "."))

@@ -1,5 +1,6 @@
 gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first, step, thread_here,
-    draft_here, config_here, project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable
+    draft_here, config_here, project_here, is_busy, asks_here, asked_here, sheet_of, is_reachable,
+    markers_here, reading_mark
 
 use api/change (Change, Envelope)
 use api/engine (EngineId)
@@ -17,7 +18,8 @@ use client/pages/usage/state as usage
 use client/forge/courier (Errand, Amendment, page_size)
 use client/models/offers (settled, opening_config)
 use client/talk/landing (Aim, Chase, chase)
-use client/talk/turns (missing_work)
+use client/talk/outline (Marker, current)
+use client/talk/turns (missing_work, opens_turn)
 use client/theme (Mode, mode_in)
 use json (with_member)
 use content (Rows)
@@ -33,6 +35,7 @@ Place   = Reading Text ⊎ Starting ⊎ Visiting Page
 Menu    = Shut
         ⊎ Models {beside : Maybe (EngineId × Text), dial : Maybe Axis}
         ⊎ Projects
+        ⊎ Outline {cursor : Maybe ℤ, call : ℤ}
         ⊎ AboutOwner
         ⊎ AboutThread {id : Text, at : F64 × F64}
         ⊎ AboutTint {value : Text, at : F64 × F64}
@@ -67,6 +70,8 @@ State   = State {
 Message = Heard News
         ⊎ Picked Text
         ⊎ Jumped {thread : Text, position : ℤ}
+        ⊎ Aimed ℤ
+        ⊎ Skimming (Maybe ℤ)
         ⊎ Renewed
         ⊎ Wrote Text
         ⊎ Submitted
@@ -202,6 +207,9 @@ taken : State × Message → State × List Errand
   state, Heard news             ↦ told (state {book = heard state.book news}) news
   state, Picked thread          ↦ picked state thread
   state, Jumped thread at       ↦ jumped state thread at
+  state, Aimed at               ↦ aimed state at
+  state, Skimming cursor        ↦
+      (state {menu = Outline cursor (state.calls + 1), calls = state.calls + 1}, [])
   state, Renewed                ↦ (state {place = Starting, menu = Shut, trouble = None}, [])
   state, Wrote text             ↦ (state {drafts = put state.drafts (writing_key state) text}, [])
   state, Submitted              ↦ trimmed (draft_here state) ▷ (
@@ -290,12 +298,11 @@ jumped : State × Text × ℤ → State × List Errand
   state, thread, position ↦
       state.place = Reading thread
       ▷ (True ↦ (state, []); False ↦ picked state thread)
-      ▷ ((there, errands) ↦
-          chased
-              (there {
-                  sought = Some (Aim position (state.calls + 1) False),
-                  calls = state.calls + 1})
-          ▷ ((next, more) ↦ (next, errands ⧺ more)))
+      ▷ ((there, errands) ↦ aimed there position ▷ ((next, more) ↦ (next, errands ⧺ more)))
+
+aimed : State × ℤ → State × List Errand
+  state, position ↦
+      chased (state {sought = Some (Aim position (state.calls + 1) False), calls = state.calls + 1})
 
 longest_page = 200
 
@@ -306,6 +313,12 @@ chased : State → State × List Errand
           Waiting        ↦ (state, []);
           Further before ↦ (state {reaching = True}, [Older page.thread before longest_page]));
       _ ↦ (state, []))
+
+markers_here : State → List Marker
+  state ↦ state.book.page ▷ (Some page ↦ page.outline; None ↦ [])
+
+reading_mark : State → Maybe ℤ
+  state ↦ state.sought ▷ (Some aim ↦ current (markers_here state) aim.position; None ↦ None)
 
 folder_here : State → Maybe Text
   state ↦ thread_here state ▷ (
@@ -408,13 +421,18 @@ told : State × News → State × List Errand
       Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; _ ↦ [])))
   state, Came (Envelope _ _ change)  ↦ change ▷ (
       ThreadSaved _         ↦ (state, seen state);
+      ItemSaved item        ↦ (
+          state,
+          opens_turn item ∧ state.place = Reading item.thread_id ▷ (
+              True  ↦ skims state;
+              False ↦ []));
       SettingSaved key _    ↦ paged state (pages.stirred state.pages state.book state.now key);
       EngineInstall _ _ _   ↦ renewed state ▷ ((next, errands) ↦ (next, Survey ∷ errands));
       EngineDiscovery _ _ _ ↦ (state, [Survey]);
       EngineSignIn _ _ _    ↦ (state, [Survey]);
       _                     ↦ (state, []))
   state, Opened _ _                  ↦
-      chased state ▷ ((next, errands) ↦ (next, seen next ⧺ fetches next ⧺ errands))
+      chased state ▷ ((next, errands) ↦ (next, seen next ⧺ fetches next ⧺ skims next ⧺ errands))
   state, Earlier _ _                 ↦
       chased (state {reaching = False}) ▷ ((next, errands) ↦ (next, fetches next ⧺ errands))
   state, Fetched _ _ page            ↦ page.items ▷ ([] ↦ (state, []); _ ↦ fetching state)
@@ -434,6 +452,9 @@ fetches : State → List Errand
       (Some thread, Some page) ↦
           map (missing_work thread page state.unfolded) (span ↦ Fetch thread.id span);
       _                        ↦ [])
+
+skims : State → List Errand
+  state ↦ state.place ▷ (Reading thread ↦ [Skim thread]; _ ↦ [])
 
 seen : State → List Errand
   state ↦ thread_here state ▷ (

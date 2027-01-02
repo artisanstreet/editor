@@ -12,6 +12,7 @@ use client/finding (Hit)
 use client/limits (Metered, metered_from)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
+use client/talk/outline (Marker)
 use content (inline_text)
 use item (Kind, Status)
 use json (at, count_at)
@@ -40,6 +41,7 @@ Page     = Page {
     runs : Map Text Run,
     live : Map Text Text,
     work : List WorkSpan,
+    outline : List Marker,
     has_more : Bool,
     is_loaded : Bool}
 Standing = Asking ⊎ Working ⊎ Parked ⊎ Idle ⊎ Unread ⊎ Broken
@@ -47,6 +49,7 @@ News     = Loaded Book
          ⊎ Opened Text ItemsPage
          ⊎ Earlier Text ItemsPage
          ⊎ Fetched Text WorkSpan ItemsPage
+         ⊎ Skimmed Text (List Marker)
          ⊎ Came Envelope
          ⊎ Surveyed (List Offer) (List Metered)
          ⊎ Made Text
@@ -116,7 +119,7 @@ with_run : Map Text Run × Run → Map Text Run
       None      ↦ put runs run.thread_id run)
 
 turned_to : Book × Text → Book
-  book, thread ↦ book {page = Some (Page thread empty empty empty [] False False)}
+  book, thread ↦ book {page = Some (Page thread empty empty empty [] [] False False)}
 
 heard : Book × News → Book
   book, news ↦ news ▷ (
@@ -126,6 +129,7 @@ heard : Book × News → Book
       Earlier thread page      ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
       Fetched thread span page ↦ on_page book thread (p ↦
           filled (p {work = keep p.work (other ↦ other.first ≠ span.first)}) page);
+      Skimmed thread outline   ↦ on_page book thread (p ↦ p {outline});
       Surveyed offers metered  ↦ book {offers, metered};
       Parted _                 ↦ book {is_reached = False};
       Rejoined                 ↦ book {is_reached = True};
