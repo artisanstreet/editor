@@ -1,4 +1,4 @@
-gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, step
+gives Page ⊎, Pages ⊎, PageMessage ⊎, PageErrand ⊎, first, opened, left, ticked, step
 
 use client/forge/book (Book)
 use client/pages/usage/state as usage
@@ -38,6 +38,10 @@ left : Pages × Book × ℤ × Page → Pages × List PageErrand
   pages, book, now, Computers    ↦ step pages book now (ToComputers computers.Left)
   pages, book, now, Marketplace  ↦ step pages book now (ToMarketplace marketplace.Left)
   pages, book, now, Settings     ↦ step pages book now (ToSettings settings.Left)
+
+ticked : Pages × Book × ℤ × Page → Pages × List PageErrand
+  pages, book, now, Usage  ↦ step pages book now (ToUsage usage.Ticked)
+  pages, _, _, _           ↦ (pages, [])
 
 step : Pages × Book × ℤ × PageMessage → Pages × List PageErrand
   pages, book, now, ToUsage message        ↦ usage.step pages.usage book now message

@@ -1,0 +1,102 @@
+gives bands
+
+use client/menus (seams)
+use client/parts (behind, column, full, none)
+use client/shapes (bow)
+use client/theme (Mode, Tones, glint_ends, rim_ends, toward, white)
+use colour (Colour, in_bytes)
+use element (Element, Mark, Paint, look, box)
+use geometry (Radii, Rect, still)
+use layout (Frame, Length, Sides, even)
+use std/data/list (numbered)
+use std/number/float (show_float)
+use vector/brush (Brush, Step)
+use vector/drawing (Drawing, Shape, Inking)
+use vector/path (Command)
+use vector/stroke (Cap, Join, Pen)
+
+radius = 18.4
+
+bands : ∀ M. Tones × List (Element M) → Element M
+  t, blocks ↦ box (column {width = full, shrink = 0.0})
+      (map (numbered blocks) (n, block ↦ band t (n = 0) (n = #blocks - 1) block))
+
+band : ∀ M. Tones × Bool × Bool × Element M → Element M
+  t, opens, closes, block ↦ (box
+      (column {
+          width = full,
+          shrink = 0.0,
+          padding = Sides (Pixels 8.0) (end opens 8.0) (Pixels 8.0) (end closes 8.0)})
+      ((opens ▷ (True ↦ []; False ↦ [parted t]))
+          ⧺ [
+              box (column {shrink = 0.0, padding = even 12.0}) [block],
+              behind (outline t opens closes)]))
+      {
+          look = (_ ↦ look {
+              fill = Some (Solid (t.mode ▷ (Dark ↦ t.background; Light ↦ white))),
+              radii = Radii (round opens) (round opens) (round closes) (round closes)})}
+
+end : Bool × F64 → Length
+  True, size  ↦ Pixels size
+  False, _    ↦ none
+
+round : Bool → F64
+  True   ↦ radius
+  False  ↦ 0.0
+
+parted : ∀ M. Tones → Element M
+  t ↦ box
+      (column {
+          shrink = 0.0,
+          margin = Sides (Pixels (-6.0)) (Pixels 4.0) (Pixels (-6.0)) (Pixels 4.0)})
+      [seams t]
+
+outline : Tones × Bool × Bool → (F64 × F64 → List Mark)
+  t, opens, closes ↦ (width, height ↦ [Drafted
+      (Drawing {
+          name = join
+              [
+                  "band",
+                  show_float width,
+                  show_float height,
+                  opens ▷ (True ↦ "opens"; False ↦ "goes"),
+                  closes ▷ (True ↦ "closes"; False ↦ "on")]
+              " ",
+          view = Rect 0.0 0.0 width height,
+          contained = True,
+          precision = 16.0,
+          opacity = 1.0,
+          shapes = [
+              edge (rim_ends t) opens closes width height 0.5,
+              edge (glint_ends t) opens closes width height 1.5]})
+      (Rect 0.0 0.0 width height)])
+
+edge : (Colour × Colour) × Bool × Bool × F64 × F64 × F64 → Shape
+  (top, low), opens, closes, width, height, inset ↦
+      Shape (sides opens closes width height inset) (Drawn (Pen 1.0 Butt Round))
+          (Along (0.0, opens ▷ (True ↦ inset; False ↦ 0.0))
+              (0.0, closes ▷ (True ↦ height - inset; False ↦ height))
+              [
+                  Step 0.0 (in_bytes (toward top low (opens ▷ (True ↦ 0.0; False ↦ 0.5)))),
+                  Step 1.0 (in_bytes (toward top low (closes ▷ (True ↦ 1.0; False ↦ 0.5))))]
+              still)
+          still
+
+sides : Bool × Bool × F64 × F64 × F64 → List Command
+  opens, closes, width, height, inset ↦ [Move (inset, low)]
+      ⧺ (opens ▷ (
+          True  ↦ [
+              Line (inset, inset + r),
+              bow r True (inset + r, inset),
+              Line (far - r, inset),
+              bow r True (far, inset + r)];
+          False ↦ [Line (inset, 0.0), Move (far, 0.0)])) ⧺ [Line (far, low)]
+      ⧺ (closes ▷ (
+          True  ↦ [
+              bow r True (far - r, height - inset),
+              Line (inset + r, height - inset),
+              bow r True (inset, low)];
+          False ↦ []))
+      where r   = radius - inset,
+            far = width - inset,
+            low = closes ▷ (True ↦ height - inset - r; False ↦ height)

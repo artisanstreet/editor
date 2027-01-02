@@ -7,7 +7,7 @@ use client/pages/computers/errands as computers
 use client/pages/marketplace/errands as marketplace
 use client/pages/settings/errands as settings
 
-page_fetched : Link × PageErrand → Task (List PageMessage) needs Linking
+page_fetched : Link × PageErrand → Task (List PageMessage) needs Linking, read_bytes, sleep
   link, ForUsage errand ⇒
     found ← usage.fetched link errand
     ! map found (message ↦ ToUsage message)

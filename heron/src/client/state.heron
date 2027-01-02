@@ -12,6 +12,7 @@ use client/finding (Hit)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
+use client/pages/usage/state as usage
 use client/forge/courier (Errand, Amendment)
 use client/models/offers (settled, opening_config)
 use client/talk/turns (missing_work)
@@ -99,6 +100,11 @@ visited : State × Page → State × List Errand
 
 paged : State × (Pages × List PageErrand) → State × List Errand
   state, (after, errands) ↦ (state {pages = after}, map errands (errand ↦ ForPage errand))
+
+paced : State → State × List Errand
+  state ↦ state.place ▷ (
+      Visiting page ↦ paged state (pages.ticked state.pages state.book state.now page);
+      _             ↦ (state, []))
 
 preferring : State × Text × Json → State × List Errand
   state, key, value ↦
@@ -192,6 +198,8 @@ taken : State × Message → State × List Errand
           None     ↦ submitted state text))
   state, Halted                 ↦ (state, state.place ▷ (Reading thread ↦ [Halt thread]; _ ↦ []))
   state, Unfolded turn is_open  ↦ fetching (state {unfolded = put state.unfolded turn is_open})
+  state, Turned AboutOwner      ↦ paged (state {menu = AboutOwner})
+      (pages.step state.pages state.book state.now (ToUsage usage.MenuOpened))
   state, Turned menu            ↦ (state {menu}, [])
   state, Configured config      ↦
       (state {configs = put state.configs (place_key state) config}, [Keep config])
@@ -316,11 +324,11 @@ told : State × News → State × List Errand
   state, TurnedDown item why         ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
-  state, Loaded _                    ↦ (state {trouble = None, reaching = False}, [])
-  state, Rejoined                    ↦ (state {trouble = None, reaching = False}, [])
+  state, Loaded _                    ↦ paced (state {trouble = None, reaching = False})
+  state, Rejoined                    ↦ paced (state {trouble = None, reaching = False})
   state, Parted _                    ↦
       (state {trouble = Some "We can't reach Artisan on this Mac. We'll keep trying."}, [])
-  state, Struck now                  ↦ (state {now}, [])
+  state, Struck now                  ↦ paced (state {now})
   state, Came (Envelope _ _ Reset)   ↦ (
       state,
       Load ∷ (state.place ▷ (Reading thread ↦ [Open thread]; _ ↦ [])))
