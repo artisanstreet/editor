@@ -8,6 +8,7 @@ use api/page (ItemsPage, WorkSpan)
 use api/thread (
     Project, Run, StoredItem, Thread, is_live, is_unread, started_by, newest, thread_styles)
 use api/thread as api
+use client/album (Shot, Badge)
 use client/finding (Hit)
 use client/limits (Metered, metered_from)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
@@ -60,6 +61,8 @@ News     = Loaded Book
          ⊎ Matched Text (List Hit)
          ⊎ TurnedDown Text Text
          ⊎ Rested Text
+         ⊎ Developed Text Shot
+         ⊎ Identified Text Badge
          ⊎ Located Text
          ⊎ Lost {path : Text, why : Text}
 

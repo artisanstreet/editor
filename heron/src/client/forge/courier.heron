@@ -10,6 +10,7 @@ use client/models/offers (offers_from)
 use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
+use client/forge/pictures (shot_of, badge_from)
 use client/forge/files (Seeking, located)
 use client/pages/pages (PageErrand, PageMessage)
 use client/forge/link (Link, Linking, asked, listening, sent)
@@ -49,6 +50,8 @@ Errand = Load
        ⊎ Rest Text
        ⊎ Locate {path : Text, folder : Maybe Text}
        ⊎ Reveal Text
+       ⊎ Develop Text
+       ⊎ Identify Text
 
 Amendment = Filing ℤ ⊎ Unreading ⊎ Archiving ⊎ Titling Text
 
@@ -259,6 +262,12 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Locate path folder ⇒
     found ← located desk.link path folder
     ! Some found
+  desk, Develop key ⇒
+    shot ← shot_of desk.link key
+    ! Some (Developed key shot)
+  desk, Identify project ⇒
+    badge ← badge_from desk.link project
+    ! Some (Identified project badge)
   desk, Keep config ⇒
     _ ← sent desk.link "PUT" ("/engines/" ⧺ engine_name config.engine ⧺ "/model-config")
         (encoded config shape message_styles)

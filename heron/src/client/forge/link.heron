@@ -1,4 +1,4 @@
-gives Link ⊎, Linking, linked, asked, sent, listening
+gives Link ⊎, Linking, linked, asked, fetched, sent, listening
 
 use std/format/json (Json)
 use std/data/bytes (lossy_text)
@@ -24,6 +24,12 @@ url_of : Link × Text → Text
 
 asked : Link × Text → Task Json ✗ Text needs Linking
   link, path ⇒ ⇒ carried link "GET" path []
+
+fetched : Link × Text → Task (Array Byte) ✗ Text needs Linking
+  link, path ⇒
+    Answer status _ content ← http.ask_with link.policy "GET" (url_of link path) [] []
+        ▷ (✗ HttpWrong _ why ✗ why)
+    ! status = 200 ▷ (True ↦ content; False ✗ unreadable status)
 
 sent : Link × Text × Text × Json → Task Json ✗ Text needs Linking
   link, method, path, body ⇒ ⇒ carried link method path (bytes (written body))

@@ -1,0 +1,31 @@
+gives Album ⊎, Shot ⊎, Badge ⊎, no_album, shot_at, badge_of, awaiting, developed, known_as, cleared
+
+use client/theme (Mode)
+use photo (Photo)
+use std/data/map (Map, empty, find, has, put)
+
+Shot  = Awaited ⊎ Got {photo : Photo, is_opaque : Bool} ⊎ Missed
+Badge = Badge {is_repository : Bool, host : Maybe Text, light : Maybe Photo, dark : Maybe Photo}
+Album = Album {shots : Map Text Shot, badges : Map Text Badge}
+
+no_album : Album = Album empty empty
+
+shot_at : Album × Text → Maybe Shot
+  album, key ↦ find album.shots key
+
+badge_of : Album × Text → Maybe Badge
+  album, project ↦ find album.badges project
+
+awaiting : Album × List Text → Album × List Text
+  album, keys ↦ fold keys (album, []) ((so_far, due), key ↦ has so_far.shots key ▷ (
+      True  ↦ (so_far, due);
+      False ↦ (so_far {shots = put so_far.shots key Awaited}, due ⧺ [key])))
+
+developed : Album × Text × Shot → Album
+  album, key, shot ↦ album {shots = put album.shots key shot}
+
+known_as : Album × Text × Badge → Album
+  album, project, badge ↦ album {badges = put album.badges project badge}
+
+cleared : Album → Album
+  album ↦ album {shots = empty}

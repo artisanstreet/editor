@@ -51,9 +51,9 @@ struck_on : State × Page × Stroke → Maybe Message
           None         ↦ None))
 
 is_covered : State → Bool
-  state ↦ (state.menu, state.naming, state.settings, state.lost) ▷ (
-      (Shut, None, False, None) ↦ False;
-      _                         ↦ True)
+  state ↦ (state.menu, state.naming, state.settings, state.lost, state.enlarged) ▷ (
+      (Shut, None, False, None, None) ↦ False;
+      _                               ↦ True)
 
 connected : Text × Text × Mailbox Errand × Mailbox Message → Task 𝟙 needs Connecting
   folder, ae, errands, news ⇒

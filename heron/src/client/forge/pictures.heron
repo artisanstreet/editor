@@ -1,0 +1,72 @@
+gives shot_of, badge_from, picture_key
+
+use client/album (Shot, Badge)
+use client/badges/wash (painted)
+use client/forge/link (Link, Linking, asked, fetched)
+use client/theme (Mode)
+use json (text_at)
+use std/format/json (Json)
+use photo (Photo, photo)
+use std/compress/output (BadPack)
+use std/format/gif as gif
+use std/format/jpeg as jpeg
+use std/format/picture (Picture, raster)
+use std/format/png as png
+use std/format/webp as webp
+
+most_pixels = 64 * 1024 * 1024
+
+picture_key : Text × ℤ → Text
+  hash, edge ↦ hash ⧺ "?edge=" ⧺ decimal edge
+
+shot_of : Link × Text → Task Shot needs Linking
+  link, key ⇒ ⇒ fetched link ("/blobs/" ⧺ key) ▷ (
+      content ↦ unpacked content ▷ (
+          Some found ↦ Got (photo key found) (is_opaque found);
+          None       ↦ Missed);
+      ✗ _     ↦ Missed)
+
+unpacked : Array Byte → Maybe Picture
+  content ↦ opened content ▷ (found ↦ Some found; ✗ _ ↦ None)
+
+opened : Array Byte → Picture ✗ BadPack
+  content  ↦ png.decode content most_pixels    when starts content [0x89, 0x50]
+  content  ↦ jpeg.decode content most_pixels   when starts content [0xff, 0xd8]
+  content  ↦ gif.decode content most_pixels    when starts content [0x47, 0x49]
+  content  ↦ webp.decode content most_pixels
+
+starts : Array Byte × Array Byte → Bool
+  content, head ↦
+      #content > 2 ∧ item_at content 0 = item_at head 0 ∧ item_at content 1 = item_at head 1
+
+is_opaque : Picture → Bool
+  found ↦ raster found ▷ (p ↦ p.channels ▷ (
+      4 ↦ all_full p.pixels 4 p.sample_size 0;
+      2 ↦ all_full p.pixels 2 p.sample_size 0;
+      _ ↦ True))
+
+all_full : Array Byte × ℤ × ℤ × ℤ → Bool
+  trust finishes
+  src, channels, size, at  ↦
+      last ≥ #src ∨ item_at src last = 255 ∧ all_full src channels size (at + channels * size)
+      where last = at + (channels - 1) * size
+
+badge_from : Link × Text → Task Badge needs Linking
+  link, project ⇒
+    place ← asked link ("/projects/" ⧺ project ⧺ "/repository") ▷ (found ↦ found; ✗ _ ↦ Null)
+    icon  ← asked link ("/projects/" ⧺ project ⧺ "/icon") ▷ (found ↦ found; ✗ _ ↦ Null)
+    found ← (text_at icon "hash" ▷ (
+        Some hash ↦ mark_of link (picture_key hash 128);
+        None      ↦ answer None))
+    ! Badge (place ≠ Null) (text_at place "host") (worn found project Light)
+        (worn found project Dark)
+
+mark_of : Link × Text → Task (Maybe Picture) needs Linking
+  link, key ⇒ ⇒ fetched link ("/blobs/" ⧺ key) ▷ (content ↦ unpacked content; ✗ _ ↦ None)
+
+worn : Maybe Picture × Text × Mode → Maybe Photo
+  found, project, mode ↦ found ▷ (
+      Some mark ↦ painted mark mode ▷ (
+          Some shown ↦ Some (photo (project ⧺ (mode ▷ (Light ↦ " light"; Dark ↦ " dark"))) shown);
+          None       ↦ None);
+      None      ↦ None)

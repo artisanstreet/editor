@@ -3,12 +3,14 @@ gives lines
 use activity (Category)
 use api/engine (EngineId, display_name)
 use client/asking (Delivery)
+use client/album (Album)
 use client/buttons (Weight, button)
 use client/icons as icons
 use client/icons (icon)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (bubble, edged, rounded)
 use client/state (State, Message)
+use client/talk/pictures (attached, pictured)
 use client/talk/prose (prose)
 use client/talk/requests (Permit, Exchange)
 use client/talk/turns (Row, Block, Fold, Ailment)
@@ -34,7 +36,8 @@ lines : Tones × State × List Row → List (Element Message)
 
 block : Tones × State × Row → Element Message
   t, state, Row key _ shown ↦ shown ▷ (
-      Prompted text          ↦ prompt t text;
+      Pictured hash          ↦ pictured t state.album hash;
+      Prompted text pictures ↦ prompt t state.album text pictures;
       Replied text           ↦ prose t state.copied key text;
       Headed turn title fold ↦ heading t turn title fold;
       Acted kind words       ↦ box (frame {width = full, align = Centred, gap = Pixels 4.0}) [
@@ -51,8 +54,12 @@ block : Tones × State × Row → Element Message
 muted : Tones → Lettering
   t ↦ words.within words.prose t.muted
 
-prompt : Tones × Text → Element Message
-  t, text ↦ speech t (column {most_width = Pixels 576.0}) [phrase text words.prose]
+prompt : Tones × Album × Text × List Text → Element Message
+  t, album, text, pictures ↦ box (column {width = full, align = Trailing})
+      ((pictures ▷ ([] ↦ []; _ ↦ [attached t album text pictures]))
+          ⧺ (text = "" ∧ pictures ≠ [] ▷ (
+              True  ↦ [];
+              False ↦ [speech t (column {most_width = Pixels 576.0}) [phrase text words.prose]])))
 
 speech : Tones × Frame × List (Element Message) → Element Message
   t, place, children ↦ box (frame {width = full, pack = AtEnd}) [box

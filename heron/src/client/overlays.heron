@@ -1,6 +1,7 @@
 gives overlays
 
 use api/thread (Project, Thread, is_unread)
+use client/album (Album, Shot, shot_at)
 use client/buttons (bare)
 use client/forge/book (Book, is_settled, is_running)
 use client/forge/courier (Amendment)
@@ -24,6 +25,8 @@ use element (
     Element, Content, Mark, Paint, Halo, Look, Role, Entry, Run, inherited, look, box, phrase)
 use flex (Pack)
 use geometry (Rect)
+use photo (Photo, Fit)
+use std/number/float (maximum, minimum)
 use layout (Length, Sides, Align, Frame, frame, even)
 use std/data/list (find_first)
 use std/data/map (find)
@@ -34,6 +37,7 @@ use vector/drawing (Drawing)
 overlays : Tones × State → List (Element Message)
   t, state ↦ (state.settings ▷ (True ↦ [floating (settings.view t state)]; False ↦ []))
       ⧺ menu_over t state ⧺ (state.naming ▷ (Some naming ↦ [renaming t naming]; None ↦ []))
+      ⧺ (state.enlarged ▷ (Some key ↦ [viewer t state.album key]; None ↦ []))
       ⧺ (state.lost ▷ (Some (path, why) ↦ [missing t path why]; None ↦ []))
 
 menu_over : Tones × State → List (Element Message)
@@ -191,6 +195,29 @@ missing : Tones × Text × Text → Element Message
                       Run path (words.code {size = None, tall = None, ink = Some (Solid t.muted)}),
                       Run after inherited];
                   None                 ↦ [Run why inherited]))}])
+
+viewer : Tones × Album × Text → Element Message
+  t, album, key ↦ (pressing
+      (floating
+          (box (frame {pinned = Some cover}) [
+              behind (width, height ↦ enlarged album key width height),
+              box (frame {pinned = Some (Sides Auto (Pixels 12.0) (Pixels 12.0) Auto)}) [bare t
+                  icons.x Dismissed]]))
+      Dismissed)
+      {look = (_ ↦ look {fill = Some (Solid (veiled black 0.24)), frost = 4.0})}
+
+enlarged : Album × Text × F64 × F64 → List Mark
+  album, key, width, height ↦ shot_at album key ▷ (
+      Some (Got photo _) ↦ [Shown photo
+          (Rect ((width - wide) / 2.0) ((height - tall) / 2.0) wide tall) Contained 8.0]
+          where scale = minimum (bounded (width - 112.0) 960.0 / float photo.width)
+                    (minimum (bounded (height - 112.0) 720.0 / float photo.height) 1.0),
+                wide  = scale * float photo.width,
+                tall  = scale * float photo.height;
+      _                  ↦ [])
+
+bounded : F64 × F64 → F64
+  size, most ↦ minimum most (maximum 1.0 size)
 
 dialog : Tones × Text × Element Message → Element Message
   t, title, inside ↦ (pressing

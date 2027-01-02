@@ -9,7 +9,7 @@ use client/forge/book (Page, page_rows, live_text, thought_key, status_key)
 use client/talk/requests (Permit, Exchange, permit_of, exchanges_of)
 use client/talk/deeds (Deed, deeds_in, told_deeds, shared_kind, doing)
 use content (Content, inline_text)
-use item (Kind, Status, Phase, NoticeKind, ErrorKind, ServerOrigin)
+use item (ImageSource, Kind, Status, Phase, NoticeKind, ErrorKind, ServerOrigin)
 use std/data/list (any, find_first, last, sorted_by)
 use std/data/map (Map, empty, find, has, put, values)
 use std/text/text (starts_with)
@@ -18,7 +18,8 @@ use text/spacing (trimmed)
 Row     = Row {key : Text, gap : F64, block : Block}
 Fold    = Steady ⊎ Shut ⊎ Ajar
 Ailment = Ailment {engine : EngineId, problem : ErrorKind, is_retryable : Bool, why : Text}
-Block   = Prompted Text
+Block   = Prompted {text : Text, pictures : List Text}
+        ⊎ Pictured Text
         ⊎ Replied Text
         ⊎ Headed {turn : Text, title : Text, fold : Fold}
         ⊎ Acted {kind : Maybe Category, words : Text}
@@ -258,9 +259,10 @@ own_block : Setting × Maybe Text × StoredItem → Maybe Block
 plain_block : Setting × Maybe Text × StoredItem → Maybe Block
   setting, turn, item ↦ item.kind ▷ (
       UserMessage {from_agent = Some _}    ↦ None;
-      UserMessage {text, is_steer}         ↦ is_steer ∧ item.run_id ≠ None ▷ (
+      UserMessage {text, images, is_steer} ↦ is_steer ∧ item.run_id ≠ None ▷ (
           True  ↦ None;
-          False ↦ Some (Prompted (shown text)));
+          False ↦ Some (Prompted (shown text) images));
+      Image {blob, source = FromReply}     ↦ Some (Pictured blob);
       Message text Final                   ↦ Some (Replied (shown text));
       Problem problem message is_retryable ↦
           any setting.recovered (run ↦ item.run_id = Some run) ▷ (
@@ -298,13 +300,14 @@ within : Setting × Pass × Maybe Text × StoredItem → Pass
 
 inner_block : StoredItem → Maybe Block
   item ↦ item.kind ▷ (
-      Message text _              ↦ Some (Replied (shown text));
-      Plan {proposal = Some text} ↦ Some (Replied (shown text));
-      Problem _ message _         ↦ Some (Remarked (shown message));
-      Compaction {switch = _}     ↦ Some (Tidied (item.status = Running));
-      UserMessage {text}          ↦ Some (Prompted (shown text));
-      Notice _ text               ↦ Some (Remarked (shown text));
-      _                           ↦ None)
+      Message text _                   ↦ Some (Replied (shown text));
+      Plan {proposal = Some text}      ↦ Some (Replied (shown text));
+      Problem _ message _              ↦ Some (Remarked (shown message));
+      Compaction {switch = _}          ↦ Some (Tidied (item.status = Running));
+      UserMessage {text, images}       ↦ Some (Prompted (shown text) images);
+      Image {blob, source = FromReply} ↦ Some (Pictured blob);
+      Notice _ text                    ↦ Some (Remarked (shown text));
+      _                                ↦ None)
 
 closed : Setting × Pass → Pass
   _, pass ↦ pass.deeds ▷ (
@@ -409,8 +412,8 @@ gap : Placed × Placed → F64
       (_, Waiting _)            ↦ 32.0;
       (Headed _ _ _, Acted _ _) ↦ 8.0;
       (Headed _ _ _, Replied _) ↦ 8.0;
-      (_, Prompted _)           ↦ is_within ▷ (True ↦ 24.0; False ↦ 32.0);
-      (Prompted _, _)           ↦ 24.0;
+      (_, Prompted _ _)         ↦ is_within ▷ (True ↦ 24.0; False ↦ 32.0);
+      (Prompted _ _, _)         ↦ 24.0;
       _                         ↦ before.turn ≠ None ∧ next.turn ≠ None ∧ ¬ is_within ▷ (
           True  ↦ 32.0;
           False ↦ 24.0))

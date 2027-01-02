@@ -3,6 +3,8 @@ gives view
 use api/thread (Config, Project, Thread)
 use client/composer (composer, fade)
 use client/forge/book (page_rows)
+use client/album (badge_of)
+use client/badges/mark (project_mark)
 use client/icons as icons
 use client/icons (icon)
 use client/overlays (overlays)
@@ -74,7 +76,7 @@ tab : Tones × State × Thread → Element Message
           align = Centred,
           padding = Sides (Pixels 16.0) none (Pixels 16.0) (Pixels 4.0)})
       ([
-              icon icons.folder 16.0 t.muted,
+              project_mark t (badge_of state.album thread.project_id) 16.0,
               spaced 4.0
                   (phrase (project_name state thread.project_id)
                       (words.within words.label t.muted)),

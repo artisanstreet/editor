@@ -4,6 +4,8 @@ gives mode_here, State ⊎, Place ⊎, Menu ⊎, Naming ⊎, Message ⊎, first,
 use api/change (Change, Envelope)
 use api/engine (EngineId)
 use api/thread (Config, Thread, is_unread)
+use client/album (Album, Shot, no_album, awaiting, developed, known_as)
+use client/talk/shots (keys_of)
 use client/talk/targets (Target)
 use client/asking (
     Ask, Sheet, Delivery, Verdict, blank, asks_in, ask_here, question_here, answered, ticked,
@@ -16,14 +18,14 @@ use client/pages/pages (Page, Pages, PageMessage, PageErrand)
 use client/pages/usage/state as usage
 use client/forge/courier (Errand, Amendment)
 use client/models/offers (settled, opening_config)
-use client/talk/turns (missing_work)
+use client/talk/turns (missing_work, rows_of)
 use client/theme (Mode, mode_in)
 use json (with_member)
 use content (Rows)
 use item (Answer, Decision)
 use models/rules (Axis)
 use std/format/json (Json)
-use std/data/list (any, find_first)
+use std/data/list (flat_map, any, find_first)
 use std/data/map (Map, empty, find, put)
 use std/data/map as maps
 use text/spacing (trimmed)
@@ -60,7 +62,9 @@ State   = State {
     now : ℤ,
     trouble : Maybe Text,
     copied : Maybe Text,
-    lost : Maybe (Text × Text)}
+    lost : Maybe (Text × Text),
+    album : Album,
+    enlarged : Maybe Text}
 Message = Heard News
         ⊎ Picked Text
         ⊎ Renewed
@@ -97,10 +101,12 @@ Message = Heard News
         ⊎ TurnedTo Text
         ⊎ Ruled Text Decision
         ⊎ Followed Target
+        ⊎ Enlarged (Maybe Text)
+        ⊎ Redeveloped Text
         ⊎ Copied {key : Text, text : Text}
 
 first : State = State True nobody (Obj []) no_book Starting empty empty None Shut empty empty empty
-    None False "" [] None pages.first False 0 None None None
+    None False "" [] None pages.first False 0 None None None no_album None
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -195,7 +201,9 @@ pace : State → ℤ
   state ↦ is_busy state ▷ (True ↦ second; False ↦ minute)
 
 taken : State × Message → State × List Errand
-  state, Heard news             ↦ told (state {book = heard state.book news}) news
+  state, Heard news             ↦
+      told (state {book = heard state.book news}) news ▷ ((next, errands) ↦
+      pictures_due next news ▷ ((last, more) ↦ (last, errands ⧺ more)))
   state, Picked thread          ↦ (
       state {
           place = Reading thread,
@@ -221,11 +229,9 @@ taken : State × Message → State × List Errand
   state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
   state, Founded path           ↦ (state, [Found path])
-  state, Dismissed              ↦ (state.lost, state.menu, state.naming, state.settings) ▷ (
-      (Some _, _, _, _)        ↦ (state {lost = None}, []);
-      (None, Shut, None, True) ↦
-          paged (state {settings = False}) (pages.left state.pages state.book state.now Settings);
-      _                        ↦ (state {menu = Shut, naming = None}, []))
+  state, Dismissed              ↦ state.enlarged ≠ None ▷ (
+      True  ↦ (state {enlarged = None}, []);
+      False ↦ dismissed state)
   state, Stayed                 ↦ (state, [])
   state, Neared                 ↦ reached state
   state, Shaded is_dark         ↦ (state {is_dark}, [])
@@ -272,10 +278,31 @@ taken : State × Message → State × List Errand
       None     ↦ (state, []))
   state, TurnedTo item          ↦ (state {asked = Some item}, [])
   state, Ruled item decision    ↦ sending state item (Decided decision)
+  state, Enlarged key           ↦ develop (state {enlarged = key}) (key ▷ (
+      Some one ↦ [one];
+      None     ↦ []))
+  state, Redeveloped key        ↦ (state {album = developed state.album key Awaited}, [Develop key])
   state, Followed (Page url)    ↦ (state, [Browse url])
   state, Followed (File path)   ↦ (state, [Locate path (folder_here state)])
   state, Copied key text        ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
+
+pictures_due : State × News → State × List Errand
+  state, news ↦ news ▷ (
+      Opened _ _    ↦ here;
+      Earlier _ _   ↦ here;
+      Fetched _ _ _ ↦ here;
+      Came _        ↦ here;
+      _             ↦ (state, []))
+      where here = (thread_here state, state.book.page) ▷ (
+                (Some thread, Some page) ↦ develop state
+                    (flat_map (rows_of thread page state.unfolded state.now) (row ↦
+                        keys_of row.block));
+                _                        ↦ (state, []))
+
+develop : State × List Text → State × List Errand
+  state, keys ↦
+      awaiting state.album keys ▷ ((album, due) ↦ (state {album}, map due (key ↦ Develop key)))
 
 folder_here : State → Maybe Text
   state ↦ thread_here state ▷ (
@@ -283,6 +310,13 @@ folder_here : State → Maybe Text
           Some project ↦ Some project.path;
           None         ↦ None);
       None        ↦ None)
+
+dismissed : State → State × List Errand
+  state ↦ (state.lost, state.menu, state.naming, state.settings) ▷ (
+      (Some _, _, _, _)        ↦ (state {lost = None}, []);
+      (None, Shut, None, True) ↦
+          paged (state {settings = False}) (pages.left state.pages state.book state.now Settings);
+      _                        ↦ (state {menu = Shut, naming = None}, []))
 
 moved : State → State
   state ↦ state {
@@ -363,12 +397,16 @@ told : State × News → State × List Errand
       (state {deliveries = put state.deliveries item Delivered}, [])
   state, TurnedDown item why         ↦
       (state {deliveries = put state.deliveries item (Returned why)}, [])
+  state, Developed key shot          ↦ (state {album = developed state.album key shot}, [])
+  state, Identified project badge    ↦ (state {album = known_as state.album project badge}, [])
   state, Rested key                  ↦
       (state {copied = state.copied = Some key ▷ (True ↦ None; False ↦ state.copied)}, [])
   state, Located path                ↦ (state, [Reveal path])
   state, Lost path why               ↦ (state {lost = Some (path, why)}, [])
   state, Refused why                 ↦ (state {trouble = Some why}, [])
   state, Loaded _                    ↦ loaded (state {trouble = None, reaching = False})
+      ▷ ((next, errands) ↦
+          (next, errands ⧺ map state.book.projects (project ↦ Identify project.id)))
   state, Rejoined                    ↦ paced (state {trouble = None, reaching = False})
   state, Parted _                    ↦
       (state {trouble = Some "We can't reach Artisan on this Mac. We'll keep trying."}, [])
