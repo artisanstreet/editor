@@ -27,7 +27,9 @@ most_images = 128
 
 most_files = 32
 
-image_kinds = ["png", "apng", "jpg", "jpeg", "gif", "webp"]
+image_kinds = [
+    "png", "apng", "jpg", "jpeg", "gif", "webp", "avis", "avif", "heic", "heif", "bmp", "tif",
+    "tiff", "ico"]
 
 packed : List Enclosure × List Origin × ℤ → Packed
   all, origins, id ↦ fold origins (Packed all [] None, id) ((so_far, id), origin ↦
