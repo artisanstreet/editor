@@ -6,7 +6,11 @@ use std/system/path (file_name, extension)
 use std/text/text (characters, from_characters, lower)
 
 Origin    = AtPath Text ⊎ InHand (Array Byte)
-Load      = Packing ⊎ Uploaded {hash : Text} ⊎ Linked {path : Text, is_folder : Bool} ⊎ Spoilt Text
+Load      = Packing
+          ⊎ Uploaded {hash : Text}
+          ⊎ Linked {path : Text, is_folder : Bool}
+          ⊎ Elsewhere {host : Text, path : Text, is_folder : Bool}
+          ⊎ Spoilt Text
 Enclosure = Enclosure {id : ℤ, name : Text, is_image : Bool, origin : Origin, load : Load}
 Standing  = Vacant ⊎ Waiting ⊎ Blocked Text ⊎ Sendable {text : Text, images : List Text}
 Packed    = Packed {all : List Enclosure, added : List Enclosure, why : Maybe Text}
@@ -71,9 +75,18 @@ standing : List Enclosure × Text → Standing
       Some one ↦ Blocked (one.is_image ▷ (
           True  ↦ "An image couldn't be uploaded. Remove it or try it again.";
           False ↦ "A file couldn't be attached. Remove it, then send the message again."));
-      None     ↦ any all (one ↦ one.load = Packing) ▷ (
-          True  ↦ Waiting;
-          False ↦ Sendable (linked text (links_of all)) (images_of all)))
+      None     ↦ any all is_elsewhere ▷ (
+          True  ↦ Blocked
+              "This draft links a file on another computer. Remove it, or switch back to that computer.";
+          False ↦ ready_or_not all text))
+
+ready_or_not : List Enclosure × Text → Standing
+  all, text ↦ any all (one ↦ one.load = Packing) ▷ (
+      True  ↦ Waiting;
+      False ↦ Sendable (linked text (links_of all)) (images_of all))
+
+is_elsewhere : Enclosure → Bool
+  one ↦ one.load ▷ (Elsewhere _ _ _ ↦ True; _ ↦ False)
 
 is_spoilt : Enclosure → Bool
   one ↦ one.load ▷ (Spoilt _ ↦ True; _ ↦ False)

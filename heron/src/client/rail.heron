@@ -1,9 +1,10 @@
-gives rail
+gives rail, folding
 
 use api/engine (EngineId)
 use api/thread (Project, Thread)
 use client/forge/book (Book, Standing, sections, all_sections, standing)
 use client/finding (Hit, Span, found_threads, is_finding, pieces, title_of)
+use client/drafts/stack (stack)
 use client/album (badge_of)
 use client/badges/mark (project_mark)
 use client/icons as icons
@@ -31,7 +32,17 @@ use text/paragraph (Flowing)
 use vector/drawing (Drawing)
 
 rail : Tones × State → Element Message
-  t, state ↦ box (column {width = Pixels 336.0, height = full, shrink = 0.0, clips = True}) [
+  t, state ↦ box (column {width = Pixels 336.0, height = full, shrink = 0.0, clips = True})
+      (map (above t state) (part ↦ folding state part) ⧺ stack t state
+          ⧺ map (below t state) (part ↦ folding state part))
+
+folding : State × Element Message → Element Message
+  state, element ↦ state.kept.is_fanned ▷ (
+      True  ↦ element {entered = Some (Fanned False)};
+      False ↦ element)
+
+above : Tones × State → List (Element Message)
+  t, state ↦ [
       box (frame {height = Pixels 148.0, shrink = 0.0}) [box
           (column {pinned = Some (at 18.3 52.21), align = Centred})
           [mark_row "AR" 23.288, mark_row "TIS" 26.24, mark_row "AN" 22.96]],
@@ -41,7 +52,10 @@ rail : Tones × State → Element Message
       hovering t (pressing (entry t icons.shopping_bag "Marketplace" 12.0) (Visited Marketplace)),
       hovering t (pressing (entry t icons.device_laptop "Computers" 12.0) (Visited Computers)),
       hovering t (pressing (entry t icons.usage "Usage" 12.0) (Visited Usage)),
-      box (frame {height = Pixels 16.0, shrink = 0.0}) [],
+      box (frame {height = Pixels 16.0, shrink = 0.0}) []]
+
+below : Tones × State → List (Element Message)
+  t, state ↦ [
       (box (filling {width = Pixels 324.0, clips = True, flow = column.flow})
           (is_finding state.query ▷ (True ↦ results t state; False ↦ listing t state)))
           {slides = Some (Slide False (fades t))},
@@ -98,7 +112,7 @@ hit_row : Tones × Hit → Element Message
               [
                   marked t hit.snippet [hit.span] (Solid t.text),
                   phrase hit.title ((words.within words.caption t.muted) {flowing = Some Trimmed})])
-          (Picked hit.thread))
+          (Jumped hit.thread hit.position))
 
 hovering : Tones × Element Message → Element Message
   t, element ↦ element {

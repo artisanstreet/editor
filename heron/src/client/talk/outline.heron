@@ -1,0 +1,66 @@
+gives Marker ⊎, Steer ⊎, markers_from, current, steered, number_width
+
+use json (at, count_at, text_at)
+use std/data/list (flat_map, drop, numbered)
+use std/format/json (Json)
+use std/number/integer (larger, smaller)
+
+Marker = Marker {id : Text, position : ℤ, label : Text}
+
+Steer = Land ℤ ⊎ Go {position : ℤ}
+
+markers_from : Json → List Marker
+  value ↦ at value "outline" ▷ (Arr all ↦ flat_map all marker_from; _ ↦ [])
+
+marker_from : Json → List Marker
+  value ↦ (text_at value "id", count_at value "position", text_at value "label") ▷ (
+      (Some id, Some position, Some label) ↦ [Marker id position label];
+      _ ↦ [])
+
+current : List Marker × ℤ → Maybe ℤ
+  markers, reading ↦ fold (numbered markers) None (found, (n, marker) ↦
+          marker.position ≤ reading ▷ (True ↦ Some n; False ↦ found))
+      ▷ (
+          Some n ↦ Some n;
+          None   ↦ markers ▷ ([] ↦ None; _ ↦ Some 0))
+
+steered : List Marker × Maybe ℤ × Text → Maybe Steer
+  [], _, _              ↦ None
+  markers, cursor, key  ↦ (key, held) ▷ (
+      ("down", Some n)   ↦ Some (Land (smaller (n + 1) last));
+      ("down", None)     ↦ Some (Land 0);
+      ("up", Some n)     ↦ Some (Land (larger (n - 1) 0));
+      ("up", None)       ↦ Some (Land last);
+      ("home", _)        ↦ Some (Land 0);
+      ("end", _)         ↦ Some (Land last);
+      ("return", Some n) ↦ drop markers n ▷ (marker ∷ _ ↦ Some (Go marker.position); [] ↦ None);
+      _                  ↦ None)
+      where last = #markers - 1,
+            held = cursor ▷ (Some n ↦ Some (smaller n last); None ↦ None)
+
+number_width : ℤ → F64
+  count ↦ float (#(bytes (decimal (larger count 1))) + 1) * 7.5
+
+three : List Marker = [Marker "a" 3 "First", Marker "b" 8 "Second", Marker "c" 20 "Third"]
+
+current_of : ℤ → Maybe ℤ
+  reading ↦ current three reading
+
+test current_of from "editor-aqua src/shell/thread_navigation.rs, active_index"
+  1   ↦ Some 0
+  8   ↦ Some 1
+  19  ↦ Some 1
+  99  ↦ Some 2
+
+steer_of : Maybe ℤ × Text → Maybe Steer
+  cursor, key ↦ steered three cursor key
+
+test steer_of from "editor-aqua src/shell/thread_navigation.rs, Interaction::steer"
+  (None, "down")      ↦ Some (Land 0)
+  (None, "up")        ↦ Some (Land 2)
+  (None, "return")    ↦ None
+  (Some 2, "down")    ↦ Some (Land 2)
+  (Some 0, "up")      ↦ Some (Land 0)
+  (Some 7, "return")  ↦ Some (Go 20)
+  (Some 1, "home")    ↦ Some (Land 0)
+  (Some 1, "left")    ↦ None

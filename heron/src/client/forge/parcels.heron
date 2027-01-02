@@ -1,5 +1,6 @@
 gives Enclosing, load_of
 
+use client/drafts/hoard (Hoarding, hoard)
 use client/enclosures (Enclosure, Origin, Load)
 use client/forge/files (is_here)
 use client/forge/link (Link, Linking, delivered)
@@ -16,7 +17,7 @@ use std/number/integer (larger)
 use std/system/file as disk
 use trouble (reason, pack_reason)
 
-ports Enclosing = Linking, disk.file_facts, read_bytes
+ports Enclosing = Linking, Hoarding, disk.file_facts, read_bytes
 
 largest_body = 32 * 1024 * 1024
 
@@ -28,24 +29,28 @@ quality = 85
 
 plainly_small = 2 * 1024 * 1024
 
-load_of : Link × Enclosure → Task Load needs Enclosing
-  link, one ⇒
-      ⇒ (one.is_image ▷ (True ↦ sent_image link one.origin; False ↦ sent_file link one)) ▷ (
+load_of : Link × Text × Enclosure → Task Load needs Enclosing
+  link, folder, one ⇒
+      ⇒ (one.is_image ▷ (True ↦ sent_image link folder one.origin; False ↦ sent_file link one)) ▷ (
           load  ↦ load;
           ✗ why ↦ Spoilt why)
 
-sent_image : Link × Origin → Task Load ✗ Text needs Enclosing
-  link, origin ⇒
+sent_image : Link × Text × Origin → Task Load ✗ Text needs Enclosing
+  link, folder, origin ⇒
     content ← contents origin
     small   = converted content ▷ (✗ why ✗ pack_reason why)
     ⇒ #small > largest_body ▷ (
         True  ✗ "This image is too large to send.";
-        False ↦ uploaded link small)
+        False ↦ uploaded link folder small)
 
-uploaded : Link × Array Byte → Task Load ✗ Text needs Linking
-  link, content ⇒
+uploaded : Link × Text × Array Byte → Task Load ✗ Text needs Linking, Hoarding
+  link, folder, content ⇒
     told ← delivered link "/blobs" content
-    ! text_at told "hash" ▷ (Some hash ↦ Uploaded hash; None ✗ "the Forge didn't take the image")
+    hash ← (text_at told "hash" ▷ (
+        Some hash ↦ answer hash;
+        None      ✗ "the Forge didn't take the image"))
+    ← hoard folder hash content
+    ! Uploaded hash
 
 contents : Origin → Task (Array Byte) ✗ Text needs read_bytes
   InHand content  ⇒ ! content

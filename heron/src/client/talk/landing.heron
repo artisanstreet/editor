@@ -1,0 +1,55 @@
+gives Aim ⊎, Chase ⊎, chase, landing
+
+use client/forge/book (Page, first_position, page_rows)
+use client/talk/turns (Row)
+use std/data/list (find_first)
+use std/data/map (Map, empty, find, put)
+
+Aim = Aim {position : ℤ, call : ℤ, is_found : Bool}
+
+Chase = Landed ⊎ Coming ⊎ Further {before : ℤ}
+
+chase : Page × Bool × ℤ → Chase
+  page, is_reaching, position ↦
+      chase_from page.is_loaded is_reaching page.has_more (first_position page) position
+
+chase_from : Bool × Bool × Bool × Maybe ℤ × ℤ → Chase
+  False, _, _, _, _  ↦ Coming
+  _, _, False, _, _  ↦ Landed
+  _, _, _, None, _   ↦ Landed
+  _, is_reaching, _, Some before, position  ↦ before ≤ position ▷ (
+      True  ↦ Landed;
+      False ↦ is_reaching ▷ (True ↦ Coming; False ↦ Further before))
+
+landing : Page × List Row × ℤ → Maybe Text
+  page, rows, position ↦ landing_in (map rows (row ↦ (row.key, find places row.key))) position
+      where places = fold (page_rows page) empty (all, item ↦ put all item.id item.position)
+
+landing_in : List (Text × Maybe ℤ) × ℤ → Maybe Text
+  rows, position ↦ fold rows None (found, (key, place) ↦ place ▷ (
+          Some at ↦ at ≤ position ▷ (True ↦ Some key; False ↦ found);
+          None    ↦ found))
+      ▷ (
+          Some key ↦ Some key;
+          None     ↦ find_first rows ((_, place) ↦ place ≠ None) ▷ (
+              Some (key, _) ↦ Some key;
+              None          ↦ None))
+
+landing_of : ℤ → Maybe Text
+  position ↦ landing_in
+      [("head", None), ("asked", Some 4), ("work", Some 5), ("reply", Some 9), ("status", None)]
+      position
+
+test landing_of from "editor-conversation src/conversation/controller.rs, jump_row"
+  9  ↦ Some "reply"
+  7  ↦ Some "work"
+  4  ↦ Some "asked"
+  1  ↦ Some "asked"
+
+chase_to : ℤ → Chase
+  position ↦ chase_from True False True (Some 40) position
+
+test chase_to from "editor-conversation src/conversation/viewport.rs"
+  52  ↦ Landed
+  40  ↦ Landed
+  12  ↦ Further 40
