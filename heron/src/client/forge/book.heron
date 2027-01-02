@@ -19,6 +19,7 @@ use client/limits (Metered, metered_from)
 use client/models/offers (Offer, Saved, no_saved, offers_from, saved_from)
 use client/models/options (with_member)
 use client/talk/outline (Marker)
+use client/talk/passages (Passage, completed, kept_live)
 use content (inline_text)
 use item (Kind, Status)
 use json (at, count_at)
@@ -54,6 +55,7 @@ Page     = Page {
     live : Map Text Text,
     work : List WorkSpan,
     outline : List Marker,
+    passages : Map Text Passage,
     has_more : Bool,
     is_loaded : Bool}
 Standing = Asking ⊎ Working ⊎ Parked ⊎ Idle ⊎ Unread ⊎ Broken
@@ -62,6 +64,7 @@ News     = Loaded Book
          ⊎ Earlier Text ItemsPage
          ⊎ Fetched Text WorkSpan ItemsPage
          ⊎ Skimmed Text (List Marker)
+         ⊎ Learned Text Passage
          ⊎ Came Envelope
          ⊎ Surveyed (List Offer) (List Metered)
          ⊎ Made Text
@@ -152,7 +155,7 @@ with_run : Map Text Run × Run → Map Text Run
       None      ↦ put runs run.thread_id run)
 
 turned_to : Book × Text → Book
-  book, thread ↦ book {page = Some (Page thread empty empty empty [] [] False False)}
+  book, thread ↦ book {page = Some (Page thread empty empty empty [] [] empty False False)}
 
 heard : Book × News → Book
   book, news ↦ told book news ▷ (next ↦ next.sent = [] ▷ (True ↦ next; False ↦ confirmed next news))
@@ -205,11 +208,14 @@ told : Book × News → Book
           sent = book.sent,
           hints = book.hints};
       Opened thread page       ↦ on_page book thread (p ↦
-          (filled (p {items = empty, work = []}) page) {has_more = page.more, is_loaded = True});
+          (filled (p {items = empty, work = [], passages = kept_passages p.passages}) page) {
+              has_more = page.more,
+              is_loaded = True});
       Earlier thread page      ↦ on_page book thread (p ↦ (filled p page) {has_more = page.more});
       Fetched thread span page ↦ on_page book thread (p ↦
           filled (p {work = keep p.work (other ↦ other.first ≠ span.first)}) page);
       Skimmed thread outline   ↦ on_page book thread (p ↦ p {outline});
+      Learned id passage       ↦ book {page = learned book.page id passage};
       Surveyed offers metered  ↦ book {offers, metered};
       Parted _                 ↦ book {is_reached = False};
       Rejoined                 ↦ book {is_reached = True};
@@ -217,6 +223,15 @@ told : Book × News → Book
       Came envelope            ↦
           changed (book {head = envelope.seq ▷ (Some seq ↦ seq; None ↦ book.head)}) envelope.change;
       _                        ↦ book)
+
+learned : Maybe Page × Text × Passage → Maybe Page
+  None, _, _              ↦ None
+  Some page, id, passage  ↦ Some (page {passages = put page.passages id passage})
+
+kept_passages : Map Text Passage → Map Text Passage
+  passages ↦ fold (entries passages) empty (known, (id, passage) ↦ passage ▷ (
+      Arrived _ ↦ put known id passage;
+      _         ↦ known))
 
 on_page : Book × Text × (Page → Page) → Book
   book, thread, change ↦ book.page ▷ (
@@ -236,6 +251,7 @@ with_item : Page × StoredItem → Page
       None      ↦ next)
       where next = page {
                 items = put page.items item.position item,
+                passages = kept_live page.passages item (find page.live item.id),
                 live = item.status = Running ▷ (
                     True  ↦ page.live;
                     False ↦ maps.drop page.live item.id)}
@@ -281,7 +297,7 @@ with_settings : Book × Json → Book
   book, settings ↦ book {settings, saved = saved_from settings}
 
 stored_text : Page × Text → Text
-  page, id ↦ find_first (values page.items) (item ↦ item.id = id) ▷ (
+  page, id ↦ find_first (page_rows page) (item ↦ item.id = id) ▷ (
       Some item ↦ item.kind ▷ (
           Message text _ ↦ inline_text text ▷ (Some found ↦ found; None ↦ "");
           _              ↦ "");
@@ -383,7 +399,7 @@ first_position : Page → Maybe ℤ
           []        ↦ None)
 
 page_rows : Page → List StoredItem
-  page ↦ values page.items
+  page ↦ map (values page.items) (item ↦ completed page.passages item)
 
 live_text : Page × StoredItem → Maybe Text
   page, item ↦ item.status = Running ▷ (True ↦ find page.live item.id; False ↦ None)
