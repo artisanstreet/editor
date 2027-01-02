@@ -14,6 +14,7 @@ use client/preferences (Keeping, preferences_in, preference_kept)
 use client/shell (view)
 use client/sidebar/fold as folds
 use client/sidebar/fold (Nudge)
+use client/zooming (zoom_key, zoom_in, zoom_stepped)
 use client/pages/usage/errands (zone_here)
 use std/format/json (Json)
 use client/pages/pages as pages
@@ -44,7 +45,11 @@ editor : Program State Message Errand = (program "Artisan Editor" (1518.0, 900.0
     taken = (parcel ↦ Some (Enclosing (origins_of parcel))),
     shaded = (is_dark ↦ Some (Shaded is_dark)),
     moves = (state ↦ folds.is_moving state.sidebar),
-    passed = (now ↦ Some (Beating now))}
+    passed = (now ↦ Some (Beating now)),
+    zoom = scale_in}
+
+scale_in : State → F64
+  state ↦ float (zoom_in state.preferences) / 100.0
 
 origins_of : Parcel → List Origin
   Files paths       ↦ map paths (path ↦ AtPath path)
@@ -66,7 +71,7 @@ service : Errand → Maybe SystemAsk
   _                                ↦ None
 
 struck : State × Stroke → Maybe Message
-  state, stroke ↦ shortcut stroke ▷ (
+  state, stroke ↦ shortcut state stroke ▷ (
       Some message ↦ Some message;
       None         ↦ plainly_struck state stroke)
 
@@ -77,9 +82,12 @@ plainly_struck : State × Stroke → Maybe Message
   state, stroke  ↦ skimmed state.menu state stroke   when is_skimming state.menu
   state, stroke  ↦ state.place ▷ (Visiting page ↦ struck_on state page stroke; _ ↦ None)
 
-shortcut : Stroke → Maybe Message
-  Stroke key command control False False  ↦ pressed_with key   when command ∨ control
-  _  ↦ None
+shortcut : State × Stroke → Maybe Message
+  state, Stroke key command control False shift  ↦ zoom_stepped (zoom_in state.preferences) key ▷ (
+      Some percent ↦ Some (Preferring zoom_key (Whole percent));
+      None         ↦ shift ▷ (True ↦ None; False ↦ pressed_with key))
+      when command ∨ control
+  _, _  ↦ None
 
 pressed_with : Text → Maybe Message
   key ↦ key ▷ (
