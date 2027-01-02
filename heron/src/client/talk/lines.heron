@@ -23,7 +23,7 @@ use client/local (Local)
 use client/talk/bulletins (Ailment, Recovery, diagnosed)
 use client/talk/cards (bulletin_card, lost_picture, retrial, slab)
 use client/models/menu (mark)
-use client/theme (Tones, raised)
+use client/theme (Tones, spoken)
 use client/words as words
 use colour (Colour)
 use element (Content, Element, Mark, Paint, Lettering, look, box, phrase)
@@ -143,13 +143,8 @@ speech : Tones × Bool × Frame × List (Element Message) → Element Message
 
 bubble_marks : Tones → (F64 × F64 → List Mark)
   t ↦ (width, height ↦
-      Traced (bubble width height 0.0) (Filled False) (raised_all t t.hover)
+      Traced (bubble width height 0.0) (Filled False) (spoken t)
           ∷ edged t (inset ↦ bubble width height inset))
-
-raised_all : Tones × Colour → Paint
-  t, colour ↦ raised t colour 1.0 ▷ (
-      Slope from until first second ↦ Slope from until first (second {at = 1.0});
-      other                         ↦ other)
 
 heading : Tones × Text × Text × Fold → Element Message
   t, turn, title, fold ↦ box (frame {padding = Sides none none none (Pixels 8.0)}) [fold ▷ (

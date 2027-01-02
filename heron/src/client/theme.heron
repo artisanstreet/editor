@@ -1,5 +1,5 @@
-gives Mode ⊎, chosen_mode, mode_in, Tones ⊎, tones, strengthened, toward, raised, slab, veiled,
-    glass, rim, glint, rim_ends, glint_ends, accent, link_ends, white, black, rest_shade,
+gives Mode ⊎, chosen_mode, mode_in, Tones ⊎, tones, strengthened, toward, raised, spoken, slab,
+    veiled, glass, rim, glint, rim_ends, glint_ends, accent, link_ends, white, black, rest_shade,
     float_shade, sheet_shade, field_shade, stack_shade, pressed_shade, lifted_shade, picking, navy,
     blue, sky, haze
 
@@ -168,6 +168,11 @@ raised : Tones × Colour × F64 → Paint
   t, base, _         ↦ Solid base   when t.is_strong
   t, base, strength  ↦ falling (toward base t.text (strength * edge)) 0.0 base (0.38 * strength)
       where edge = t.mode ▷ (Dark ↦ 0.04; Light ↦ 0.03)
+
+spoken : Tones → Paint
+  t ↦ t.mode ▷ (
+      Dark  ↦ downward t.pressed t.hover;
+      Light ↦ downward (Oklch 0.928 0.006 264.531 1.0) (Oklch 0.967 0.003 264.542 1.0))
 
 falling : Colour × F64 × Colour × F64 → Paint
   top, from, low, until ↦

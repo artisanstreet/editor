@@ -138,7 +138,7 @@ card_marks : Tones × F64 × (F64 × F64) → List Mark
           outside body around [Glow (Rect 0.0 0.0 tab (36.0 + down)) (Radii 10.4 10.4 0.0 0.0) halo]
               ⧺ outside (Rect 0.0 0.0 tab (36.0 + down)) around [Glow body
                   (Radii 0.0 15.4 15.4 15.4) halo]))
-      ⧺ [Traced (tab_card width height tab 0.0) (Filled False) (raised t t.background 1.0)]
+      ⧺ [Traced (tab_card width height tab 0.0) (Filled False) (raised t t.sheet 1.0)]
       ⧺ edged t (inset ↦ tab_card width height tab inset)
       where body   = Rect 0.0 36.0 width (height - 36.0),
             around = between (-128.0) (-128.0) (width + 128.0) (height + 128.0)
