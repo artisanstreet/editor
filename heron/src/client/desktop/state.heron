@@ -1,14 +1,21 @@
 gives Desktop ⊎, Phase ⊎, DeskMessage ⊎, first, opened, left, attuned, step, viewing_in, captures
 
-use api/setting (Limit, Preferences, Quality)
-use client/desktop/news (DesktopNews, Finish)
+use api/setting (LayoutKeys, Limit, Preferences, Quality, Touch)
+use client/desktop/news (DesktopNews, Finish, Status)
+use client/desktop/orders as orders
 use client/desktop/orders (Wish)
 use client/desktop/viewing (Act, DeskErrand, Stance, Viewing, begun, preferring)
 use client/desktop/viewing as viewings
 use client/desktop/words (finish_words, recovers)
 use client/forge/fault (Breakdown, Fault)
 use client/pages/settings/requests (Problem)
-use desktop/machine (Machine)
+use desktop/answer as answers
+use desktop/event as events
+use desktop/facts as facts
+use desktop/floor as floor
+use desktop/machine (Machine, Readiness)
+use desktop/stage as stages
+use grasp as grasp
 use grasp (Grasp)
 use session (Bearing, Clipping, SystemAsk)
 
@@ -184,3 +191,68 @@ finished : Desktop × Text × Finish × Bool → Turn
   desktop, name, finish, is_again ↦ (
       desktop {phase = Failed (finish_words finish name) is_again, wish = None, is_told = False},
       [End])
+
+prefers = Preferences Balanced Physical [] Ten False Direct
+
+machine = Machine facts.Mac (Open stages.Unattended) facts.Current ["ClipboardText"]
+
+standing : ℤ → Status
+  holder ↦ Status (stages.Showing stages.Desktop stages.Possible)
+      (floor.Roster 1 [(1, floor.Person "Ada"), (2, floor.Person "Bo")] (floor.Participant holder)
+          [])
+      answers.Unseen None
+
+open_session = [Connect, Screened 1 (Linked machine), Screened 1 (Told (standing 1))]
+
+command_v = Grasped
+    (Grasp (0.0, 0.0) (grasp.Hold False False False True) (grasp.KeyTurned 9 True False "v"))
+
+course : List DeskMessage → List Text
+  messages ↦ fold messages (first, []) ((desktop, _), message ↦
+          step desktop prefers True "Attic" message)
+      ▷ ((desktop, errands) ↦ phase_name desktop.phase ∷ map errands errand_name)
+
+phase_name : Phase → Text
+  Ready                ↦ "ready"
+  Failed why is_again  ↦ why.headline ⧺ (is_again ▷ (True ↦ " again"; False ↦ ""))
+  Greeting _           ↦ "greeting"
+  Waiting _ seconds    ↦ "waiting " ⧺ decimal seconds
+  Watching viewing     ↦ viewing.note ▷ (Some (words, _) ↦ words; None ↦ "watching")
+
+errand_name : DeskErrand → Text
+  Begin session _         ↦ "begin " ⧺ decimal session
+  Rewish _                ↦ "wish"
+  Say (orders.Do event)   ↦ event ▷ (
+      events.Key usage events.Down _ ↦ "down " ⧺ decimal usage;
+      events.Key usage _ _           ↦ "up " ⧺ decimal usage;
+      events.ReleaseAll              ↦ "release";
+      _                              ↦ "event")
+  Say (orders.PutClip _)  ↦ "put clip"
+  Say orders.AskClip      ↦ "ask clip"
+  Say (orders.Command _)  ↦ "command"
+  Watched turn            ↦ "watched " ⧺ decimal turn
+  End                     ↦ "end"
+  Ask ReadClip            ↦ "read clip"
+  Ask _                   ↦ "ask"
+  Quiet _ _               ↦ "quiet"
+
+test course from
+    "editor-core src/core/desktop/session.rs and editor-aqua src/shell/root/desktop/viewing.rs"
+  [Connect]  ↦ ["greeting", "begin 1"]
+  [Connect, Connect]  ↦ ["greeting"]
+  [Connect, Screened 1 (Linked machine), Screened 1 (AwaitingYes 30)]  ↦ ["waiting 30"]
+  open_session  ↦ ["watching"]
+  [Connect, Cancel, Connect, Screened 1 (Linked machine)]              ↦ ["greeting"]
+  open_session ⧺ [command_v]  ↦ ["watching", "read clip"]
+  open_session ⧺ [command_v, Boarded (TextClip "a")]                   ↦
+      ["watching", "put clip", "down 25"]
+  open_session ⧺ [command_v, Boarded BareClip]                         ↦ ["watching", "down 25"]
+  open_session ⧺ [command_v, Boarded (TextClip "a"), command_v, Boarded (TextClip "a")]  ↦
+      ["watching", "down 25"]
+  open_session ⧺ [Screened 1 Interrupted, command_v]                   ↦ ["watching"]
+  open_session ⧺ [Screened 1 (Told (standing 2)), command_v]           ↦
+      ["Bo has control. Open the control menu to ask for it or take it.", "quiet"]
+  open_session ⧺ [Severed]  ↦
+      ["Couldn’t open the remote desktop. Forge on Attic couldn't be reached. again", "end"]
+  open_session ⧺ [Acted viewings.Handed, Boarded BareClip]             ↦
+      ["Copy text or an image on this device before sending it.", "quiet"]

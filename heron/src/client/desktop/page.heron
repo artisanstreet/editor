@@ -59,9 +59,10 @@ page : Tones × State → Element Message
       ([box (frame {shrink = 0.0}) [back t], header t state is_open] ⧺ failure t state.pages.desktop
           ⧺ (state.book.is_reached ▷ (
               True  ↦ upkeep t state.book.seat ⧺ shown t guidance;
-              False ↦ [described t
-                  "This computer is offline. You can connect when its Forge is back online."]))
-          ⧺ (is_open ▷ (True ↦ [clipboard t]; False ↦ [])))]
+              False ↦ state.is_parted ▷ (
+                  True  ↦ [described t
+                      "This computer is offline. You can connect when its Forge is back online."];
+                  False ↦ []))) ⧺ (is_open ▷ (True ↦ [clipboard t]; False ↦ [])))]
       where guidance = guidance_of state.book.seat state.book.desktop,
             is_open  = guidance ▷ (Elsewhere _ ↦ False; _ ↦ True)
 
@@ -134,7 +135,7 @@ header : Tones × State × Bool → Element Message
           (Paged (ToDesktop act))]
       where name         = state.book.computer,
             connection   = state.book.is_reached ▷ (
-                False ↦ "Offline";
+                False ↦ state.is_parted ▷ (True ↦ "Offline"; False ↦ "Connecting…");
                 True  ↦ needs_extension state ▷ (
                     True  ↦ "Requires the ADR extension";
                     False ↦ path_words state.book.path)),
