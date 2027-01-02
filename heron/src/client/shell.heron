@@ -112,6 +112,7 @@ transcript : Tones × State × Thread → Element Message
           key = Some ("transcript of " ⧺ thread.id),
           look = (_ ↦ look {radii = same 15.4}),
           neared = is_reachable state ▷ (True ↦ Some Neared; False ↦ None),
+          selects = Some (in_bytes t.selection),
           slides = Some (Slide True (fading t))}
 
 fading : Tones → (Hidden × (F64 × F64) → List Mark)
