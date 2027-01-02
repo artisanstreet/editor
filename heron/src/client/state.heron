@@ -43,7 +43,7 @@ use client/enclosures (
 use client/forge/courier (Errand, Amendment, page_size)
 use client/mentions/catalog (
     Row, Tools, Trigger, no_tools, connectors_in, threads_offered, titles_known, trigger, stance_of,
-    matching, first_of, replaced)
+    matching, first_of, replaced, put_in)
 use client/palette/entries (Palette, Destination, Steer, Entry)
 use client/palette/entries as palettes
 use client/models/offers (settled, opening_config)
@@ -65,7 +65,9 @@ use std/format/json (Json)
 use std/data/list (flat_map, any, drop, find_first, numbered)
 use std/data/map (Map, empty, find, has, put, values)
 use std/data/map as maps
+use std/number/integer (smaller)
 use std/time/zone (Zone, utc)
+use text/mention (is_thread_title)
 use text/spacing (trimmed)
 
 Place      = Reading Text ⊎ Starting ⊎ Visiting Page
@@ -123,6 +125,7 @@ State      = State {
     is_adrift : Bool,
     landing : Maybe ℤ,
     switching : Maybe Switch,
+    hauled : Maybe (Text × (F64 × F64)),
     composer_height : F64,
     spread : F64 × F64,
     panel : Panel,
@@ -179,6 +182,8 @@ Message    = Heard News
            ⊎ Scrolled Bool
            ⊎ Latest
            ⊎ Resolved Resolution
+           ⊎ Hauled Text Drag
+           ⊎ Received
            ⊎ Folding Nudge
            ⊎ Beating F64
            ⊎ Steered Steer
@@ -221,7 +226,7 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
     0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) [] False
-    None None 0.0 (0.0, 0.0) Outlined Away
+    None None None 0.0 (0.0, 0.0) Outlined Away
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -481,6 +486,8 @@ goes_on_writing : State × Message → Bool
       Folding _      ↦ state.is_writing;
       Beating _      ↦ state.is_writing;
       Scrolled _     ↦ state.is_writing;
+      Hauled _ _     ↦ state.is_writing;
+      Received       ↦ True;
       Shelf _        ↦ state.is_writing;
       Submitted      ↦ True;
       LinedUp        ↦ True;
@@ -610,161 +617,171 @@ pace : State → ℤ
   state ↦ is_busy state ▷ (True ↦ second; False ↦ minute)
 
 taken : State × Message → State × List Errand
-  state, Heard news             ↦
+  state, Heard news                     ↦
       noticed (told (in_line (state {book = heard state.book news})) news) news ▷ ((next, errands) ↦
       pictures_due next news ▷ ((next, more) ↦
       passages_due next ▷ ((last, texts) ↦ (last, errands ⧺ more ⧺ texts))))
-  state, Picked thread          ↦ picked state thread
-  state, Jumped thread at       ↦ jumped state thread at
-  state, Aimed at               ↦ aimed state at
-  state, Skimming cursor        ↦
+  state, Picked thread                  ↦ picked state thread
+  state, Jumped thread at               ↦ jumped state thread at
+  state, Aimed at                       ↦ aimed state at
+  state, Skimming cursor                ↦
       (state {menu = Outline cursor (state.calls + 1), calls = state.calls + 1}, [])
-  state, Renewed                ↦
+  state, Renewed                        ↦
       (state {place = Starting, menu = Shut, trouble = None, settings = False}) ▷ (next ↦
           state.settings ▷ (
               True  ↦ paged next (pages.left state.pages state.book state.now Settings);
               False ↦ (next, [])))
-  state, Wrote text             ↦ (
+  state, Wrote text                     ↦ (
       aligned
           (state {
               drafts = put state.drafts (writing_key state) text,
               awaited = no_longer state.awaited (place_key state)})
           state.mention.caret,
       [])
-  state, Stood caret            ↦ (aligned state caret, [])
-  state, Mentioned act          ↦ (mentioning state act, [])
-  state, Submitted              ↦ entered state Now
-  state, LinedUp                ↦ entered state (queues_here state ▷ (
+  state, Stood caret                    ↦ (aligned state caret, [])
+  state, Mentioned act                  ↦ (mentioning state act, [])
+  state, Submitted                      ↦ entered state Now
+  state, LinedUp                        ↦ entered state (queues_here state ▷ (
       True  ↦ AfterTurn;
       False ↦ Now))
-  state, Resumed                ↦ (state, state.place ▷ (Reading thread ↦ [Resume thread]; _ ↦ []))
-  state, Tended act             ↦ tended state act
-  state, Untroubled             ↦ (state {trouble = None}, [])
-  state, Zoned zone             ↦ (state {zone}, [])
-  state, Composed height        ↦ (state {composer_height = height}, [])
-  state, Spread size            ↦ (state {spread = size}, [])
-  state, PanelTurned            ↦ (
+  state, Resumed                        ↦ (
+      state,
+      state.place ▷ (Reading thread ↦ [Resume thread]; _ ↦ []))
+  state, Tended act                     ↦ tended state act
+  state, Untroubled                     ↦ (state {trouble = None}, [])
+  state, Zoned zone                     ↦ (state {zone}, [])
+  state, Composed height                ↦ (state {composer_height = height}, [])
+  state, Spread size                    ↦ (state {spread = size}, [])
+  state, PanelTurned                    ↦ (
       state {panel = state.panel = Outlined ▷ (True ↦ Inspected; False ↦ Outlined), hint = Away},
       [])
-  state, Pointed key            ↦ pointed state.hint key ▷ ((hint, due) ↦ (
+  state, Pointed key                    ↦ pointed state.hint key ▷ ((hint, due) ↦ (
       state {hint},
       due ▷ (Some next ↦ [Dwell next]; None ↦ [])))
-  state, WentInside agent       ↦ went_inside state agent
-  state, Rechecked              ↦ skimmed_again state
-  state, Attaching              ↦ (state, [PickAttachments])
-  state, Enclosing origins      ↦ enclosing state origins
-  state, Removed id             ↦
+  state, WentInside agent               ↦ went_inside state agent
+  state, Rechecked                      ↦ skimmed_again state
+  state, Attaching                      ↦ (state, [PickAttachments])
+  state, Enclosing origins              ↦ enclosing state origins
+  state, Removed id                     ↦
       (with_enclosed state (place_key state) (without (enclosed_here state) id), [])
-  state, SentAgain id           ↦ repacked (enclosed_here state) id ▷ (
+  state, SentAgain id                   ↦ repacked (enclosed_here state) id ▷ (
       Some one ↦ (
           with_enclosed state (place_key state) (landed (enclosed_here state) id Packing),
           [Enclose (place_key state) one]);
       None     ↦ (state, []))
-  state, Shelf news             ↦ shelf_told state news
-  state, Stashing               ↦ settled_at state (place_key state)
+  state, Shelf news                     ↦ shelf_told state news
+  state, Stashing                       ↦ settled_at state (place_key state)
       (rekept state (place_key state) (shelf.stashed state.kept (place_key state)))
-  state, Restored id            ↦ find state.kept.drafts id ▷ (
+  state, Restored id                    ↦ find state.kept.drafts id ▷ (
       Some draft ↦ restored state draft;
       None       ↦ (state, []))
-  state, Discarded id           ↦ with_shelf state (shelf.doomed state.kept id)
-  state, Spared id              ↦ (state {kept = shelf.spared state.kept id}, [])
-  state, Fanned is_fanned       ↦ (state {kept = state.kept {is_fanned}}, [])
-  state, Halted                 ↦ (state, state.place ▷ (Reading thread ↦ [Halt thread]; _ ↦ []))
-  state, Unfolded turn is_open  ↦ fetching (state {unfolded = put state.unfolded turn is_open})
-  state, Turned AboutOwner      ↦ paged (state {menu = AboutOwner})
+  state, Discarded id                   ↦ with_shelf state (shelf.doomed state.kept id)
+  state, Spared id                      ↦ (state {kept = shelf.spared state.kept id}, [])
+  state, Fanned is_fanned               ↦ (state {kept = state.kept {is_fanned}}, [])
+  state, Halted                         ↦ (
+      state,
+      state.place ▷ (Reading thread ↦ [Halt thread]; _ ↦ []))
+  state, Unfolded turn is_open          ↦
+      fetching (state {unfolded = put state.unfolded turn is_open})
+  state, Turned AboutOwner              ↦ paged (state {menu = AboutOwner})
       (pages.step state.pages state.book state.now (ToUsage usage.MenuOpened))
-  state, Turned menu            ↦ (state {menu}, [])
-  state, Configured config      ↦ switch_here state config ▷ (
+  state, Turned menu                    ↦ (state {menu}, [])
+  state, Configured config              ↦ switch_here state config ▷ (
       Some due ↦ (state {menu = Shut, switching = Some due}, []);
       None     ↦ configured state config)
-  state, Resolved resolution    ↦ state.switching ▷ (
+  state, Resolved resolution            ↦ state.switching ▷ (
       Some due ↦ resolved (state {switching = None}) due resolution;
       None     ↦ (state, []))
-  state, Scrolled is_adrift     ↦ (state {is_adrift}, [])
-  state, Latest                 ↦
+  state, Scrolled is_adrift             ↦ (state {is_adrift}, [])
+  state, Latest                         ↦
       (state {landing = Some (state.calls + 1), calls = state.calls + 1, sought = None}, [])
-  state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
-  state, Sought                 ↦ (state {menu = Shut}, [PickProject])
-  state, Founded path           ↦ state.settings ∧ awaits_folder state.pages.settings ▷ (
+  state, Hauled _ (Drag _ True)         ↦ (state {hauled = None}, [])
+  state, Hauled thread (Drag by False)  ↦ (state {hauled = Some (thread, by)}, [])
+  state, Received                       ↦ (received state, [])
+  state, Housed project                 ↦ (state {project = Some project, menu = Shut}, [])
+  state, Sought                         ↦ (state {menu = Shut}, [PickProject])
+  state, Founded path                   ↦ state.settings ∧ awaits_folder state.pages.settings ▷ (
       True  ↦ paged state
           (pages.step state.pages state.book state.now (ToSettings (InAbout (FolderChosen path))));
       False ↦ (state, [Found path]))
-  state, Dismissed              ↦ state.enlarged ≠ None ▷ (
+  state, Dismissed                      ↦ state.enlarged ≠ None ▷ (
       True  ↦ (state {enlarged = None}, []);
       False ↦ dismissed state)
-  state, Stayed                 ↦ (state, [])
-  state, Neared                 ↦ reached state
-  state, Shaded is_dark         ↦ (state {is_dark}, [])
-  state, Owned owner            ↦ (state {owner}, [])
-  state, Preferred preferences  ↦ (state {preferences}, [])
-  state, Flipped                ↦ preferring state "theme" (Str (flipped (mode_here state)))
-  state, Visited Settings       ↦ visited (state {settings = True}) Settings
-  state, Configuring place      ↦
+  state, Stayed                         ↦ (state, [])
+  state, Neared                         ↦ reached state
+  state, Shaded is_dark                 ↦ (state {is_dark}, [])
+  state, Owned owner                    ↦ (state {owner}, [])
+  state, Preferred preferences          ↦ (state {preferences}, [])
+  state, Flipped                        ↦ preferring state "theme" (Str (flipped (mode_here state)))
+  state, Visited Settings               ↦ visited (state {settings = True}) Settings
+  state, Configuring place              ↦
       visited (state {settings = True}) Settings ▷ ((next, errands) ↦
       paged next (pages.step next.pages next.book next.now (ToSettings (Went place)))
       ▷ ((last, more) ↦ (last, errands ⧺ more)))
-  state, Summoned               ↦ (
+  state, Summoned                       ↦ (
       state {
           palette = Some (palettes.opened (state.calls + 1)),
           menu = Shut,
           calls = state.calls + 1},
       [])
-  state, WentBack               ↦ gone_back state
-  state, Folding nudge          ↦ (state {sidebar = folds.nudged state.sidebar nudge}, [])
-  state, Beating now            ↦ (state {sidebar = folds.ticked state.sidebar now}, [])
-  state, Steered steer          ↦ state.palette ▷ (
+  state, WentBack                       ↦ gone_back state
+  state, Folding nudge                  ↦ (state {sidebar = folds.nudged state.sidebar nudge}, [])
+  state, Beating now                    ↦ (state {sidebar = folds.ticked state.sidebar now}, [])
+  state, Steered steer                  ↦ state.palette ▷ (
       Some palette ↦ hunted state palette steer;
       None         ↦ (state, []))
-  state, Departed               ↦ paged (state {menu = Shut})
+  state, Departed                       ↦ paged (state {menu = Shut})
       (pages.step state.pages state.book state.now (ToSettings (InAccount account.SigningOut)))
-  state, Visited page           ↦
+  state, Visited page                   ↦
       visited (state {place = Visiting page, settings = False, trouble = None}) page
-  state, MovedTo host           ↦
+  state, MovedTo host                   ↦
       (laid_open (moved (state {kept = state.kept {host}})), [MoveTo host])
-  state, Paged message          ↦ paged state (pages.step state.pages state.book state.now message)
-  state, Preferring key value   ↦ preferring state key value
-  state, Looked query           ↦ (state {query}, [LookUp query])
-  state, Amended thread change  ↦ (
+  state, Paged message                  ↦
+      paged state (pages.step state.pages state.book state.now message)
+  state, Preferring key value           ↦ preferring state key value
+  state, Looked query                   ↦ (state {query}, [LookUp query])
+  state, Amended thread change          ↦ (
       state {
           menu = Shut,
           place = change = Archiving ∧ state.place = Reading thread ▷ (
               True  ↦ Starting;
               False ↦ state.place)},
       [Amend thread change])
-  state, Forgot project         ↦ (state {menu = Shut}, [Forget project])
-  state, Renaming naming        ↦ (state {menu = Shut, naming = Some naming}, [])
-  state, Renamed                ↦ state.naming ▷ (
+  state, Forgot project                 ↦ (state {menu = Shut}, [Forget project])
+  state, Renaming naming                ↦ (state {menu = Shut, naming = Some naming}, [])
+  state, Renamed                        ↦ state.naming ▷ (
       Some (Naming thread title) ↦ trimmed title ▷ (
           ""   ↦ (state, []);
           name ↦ (state {naming = None}, [Amend thread (Titling name)]));
       None                       ↦ (state, []))
-  state, Chose id               ↦ asked_here state ▷ (
+  state, Chose id                       ↦ asked_here state ▷ (
       Some ask ↦ chosen state ask id;
       None     ↦ (state, []))
-  state, Continued              ↦ asked_here state ▷ (
+  state, Continued                      ↦ asked_here state ▷ (
       Some ask ↦ (sheet_of state ask).ticks ▷ (
           []  ↦ (state, []);
           ids ↦ replied state ask (Chosen (Rows ids)));
       None     ↦ (state, []))
-  state, SteppedBack            ↦ asked_here state ▷ (
+  state, SteppedBack                    ↦ asked_here state ▷ (
       Some ask ↦ went_back (sheet_of state ask) ▷ ((sheet, text) ↦
           ((with_sheet state ask sheet) {drafts = put state.drafts (draft_key ask.item) text}, []));
       None     ↦ (state, []))
-  state, Waived                 ↦ asked_here state ▷ (
+  state, Waived                         ↦ asked_here state ▷ (
       Some ask ↦ posted state ask (waived ask (sheet_of state ask));
       None     ↦ (state, []))
-  state, Resent                 ↦ asked_here state ▷ (
+  state, Resent                         ↦ asked_here state ▷ (
       Some ask ↦ posted state ask (sheet_of state ask);
       None     ↦ (state, []))
-  state, TurnedTo item          ↦ (state {asked = Some item}, [])
-  state, Ruled item decision    ↦ sending state item (Decided decision)
-  state, Enlarged key           ↦ develop (state {enlarged = key}) (key ▷ (
+  state, TurnedTo item                  ↦ (state {asked = Some item}, [])
+  state, Ruled item decision            ↦ sending state item (Decided decision)
+  state, Enlarged key                   ↦ develop (state {enlarged = key}) (key ▷ (
       Some one ↦ [one];
       None     ↦ []))
-  state, Redeveloped key        ↦ (state {album = developed state.album key Awaited}, [Develop key])
-  state, Followed (Page url)    ↦ (state, [Browse url])
-  state, Followed (File path)   ↦ (state, [Locate path (folder_here state)])
-  state, Copied key text        ↦
+  state, Redeveloped key                ↦
+      (state {album = developed state.album key Awaited}, [Develop key])
+  state, Followed (Page url)            ↦ (state, [Browse url])
+  state, Followed (File path)           ↦ (state, [Locate path (folder_here state)])
+  state, Copied key text                ↦
       (state {menu = Shut, copied = Some key}, [PutOnBoard text, Rest key])
 
 switch_here : State × Config → Maybe Switch
@@ -782,6 +799,27 @@ resolved : State × Switch × Resolution → State × List Errand
       (CompactFirst, Reading thread) ↦ configured state due.config ▷ ((next, errands) ↦
           (next, (due.can_compact ▷ (True ↦ [Condense thread]; False ↦ [])) ⧺ errands));
       _           ↦ configured state due.config)
+
+received : State → State
+  state ↦ state.hauled ▷ (
+      Some (id, _) ↦ find state.book.threads id ▷ (
+          Some thread ↦ thread.title ▷ (
+              Some title ↦ is_thread_title title ▷ (True ↦ with_mention state title; False ↦ state);
+              None       ↦ state);
+          None        ↦ state);
+      None         ↦ state)
+
+with_mention : State × Text → State
+  state, title ↦
+      put_in draft (caret_of state draft) title ▷ ((text, caret) ↦
+      aligned (state {drafts = put state.drafts (writing_key state) text}) (Some caret) ▷ (next ↦
+      next {mention = next.mention {put = Some (text, caret)}}))
+      where draft = draft_here state
+
+caret_of : State × Text → ℤ
+  state, draft ↦ (state.mention.field = writing_key state, state.mention.caret) ▷ (
+      (True, Some at) ↦ smaller at (#(bytes draft));
+      _               ↦ #(bytes draft))
 
 picked : State × Text → State × List Errand
   state, thread ↦ (

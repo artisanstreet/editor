@@ -1,5 +1,6 @@
 gives Kind ⊎, Row ⊎, Tools ⊎, Trigger ⊎, no_tools, skills_from, commands_from, connectors_in,
-    threads_offered, titles_known, trigger, stance_of, matching, first_of, replaced, shown_name
+    threads_offered, titles_known, trigger, stance_of, matching, first_of, replaced, shown_name,
+    put_in
 
 use api/engine (EngineId)
 use api/thread (Project, Thread)
@@ -154,6 +155,19 @@ replaced : Text × Trigger × Row → Text × ℤ
                 c ∷ more ↦ is_space c ▷ (True ↦ (c, from_characters more); False ↦ (' ', tail));
                 []       ↦ (' ', "")),
             put         = from_characters [sigil_of row.kind] ⧺ row.name ⧺ from_characters [gap]
+
+put_in : Text × ℤ × Text → Text × ℤ
+  text, at, title ↦ (before ⧺ put ⧺ between text at (#(bytes text)), at + #(bytes put))
+      where before = between text 0 at,
+            lead   = last (characters before) ▷ (
+                Some c ↦ is_space c ▷ (True ↦ ""; False ↦ " ");
+                None   ↦ ""),
+            put    = lead ⧺ "@" ⧺ title ⧺ " "
+
+test put_in from "editor-composer src/composer/view/dispatch.rs, DroppedThread"
+  ("", 0, "Fix it")      ↦ ("@Fix it ", 8)
+  ("see", 3, "Fix it")   ↦ ("see @Fix it ", 12)
+  ("a  b", 2, "Fix it")  ↦ ("a @Fix it  b", 10)
 
 rows_for : Text → List Text
   text ↦ trigger text (#(bytes text)) ▷ (

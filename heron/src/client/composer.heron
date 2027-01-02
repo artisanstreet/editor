@@ -50,7 +50,8 @@ composer : Tones × State → Element Message
       {
           measured = (_, height ↦ magnitude (height - state.composer_height) < 0.5 ▷ (
               True  ↦ None;
-              False ↦ Some (Composed height)))}
+              False ↦ Some (Composed height))),
+          accepts = Some Received}
 
 latest : Tones × State → List (Element Message)
   t, state ↦ (state.is_adrift, state.place) ▷ (
