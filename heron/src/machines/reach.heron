@@ -10,7 +10,8 @@ use api/thread (item_in)
 use account/core (Calling, Core, fetched)
 use json (items_at, text_at)
 use item (Answer, Kind)
-use machines/fleet (Ask, Heard, Lane, News, call_news)
+use machines/channel (answer_in)
+use machines/fleet (Ask, Fault, Heard, Lane, News, Road, call_news, call_words)
 use machines/peer (Peer, network_words, peers_from)
 use content
 use reply as replies
@@ -64,50 +65,51 @@ machine_found : Linked × Text → Task (Maybe Peer) ✗ Text needs Reaching
     ! find_first others (peer ↦ peer.id = id)
 
 called : Linked × Peer × Text × Text × Maybe Json → Task Json ✗ Text
-  linked, peer, method, path, body ⇒ ⇒ put linked (told ↦ Ask {
+  linked, peer, method, path, body ⇒ ⇒ put linked usual_limit (told ↦ Ask {
       peer,
+      road = Hosted,
       lane = Shared,
       method,
       path,
       body,
-      limit = usual_limit,
       told})
 
 called_alone : Linked × Peer × Text × Text × Maybe Json × ℤ → Task Json ✗ Text
-  linked, peer, method, path, body, limit ⇒ ⇒ put linked (told ↦ Ask {
+  linked, peer, method, path, body, limit ⇒ ⇒ put linked limit (told ↦ Ask {
       peer,
+      road = Hosted,
       lane = Alone,
       method,
       path,
       body,
-      limit,
       told})
 
 Silence = NotSent Text ⊎ NoAnswer Text
 
 called_once : Linked × Peer × Text × Text × Maybe Json × ℤ → Task Json ✗ Silence
-  linked, peer, method, path, body, limit ⇒ ⇒ sent linked (told ↦ Ask {
+  linked, peer, method, path, body, limit ⇒ ⇒ sent linked limit (told ↦ Ask {
       peer,
+      road = Hosted,
       lane = Alone,
       method,
       path,
       body,
-      limit,
       told})
 
-put : Linked × (Mailbox Heard → Ask) → Task Json ✗ Text
-  linked, ask_for ⇒ ⇒ sent linked ask_for ▷ (✗ NotSent why ✗ why; ✗ NoAnswer why ✗ why)
+put : Linked × ℤ × (Mailbox Heard → Ask) → Task Json ✗ Text
+  linked, limit, ask_for ⇒ ⇒ sent linked limit ask_for ▷ (✗ NotSent why ✗ why; ✗ NoAnswer why ✗ why)
 
-sent : Linked × (Mailbox Heard → Ask) → Task Json ✗ Silence
-  linked, ask_for ⇒
+sent : Linked × ℤ × (Mailbox Heard → Ask) → Task Json ✗ Silence
+  linked, limit, ask_for ⇒
     told  ← mailbox ()
-    ← post linked.news (call_news (ask_for told))
+    ask   = ask_for told
+    ← post linked.news (call_news ask)
     heard ← letters told
     ! heard ▷ (
-        Replied value ∷ _ ↦ value;
-        Unheard why ∷ _   ✗ NoAnswer why;
-        Unsent why ∷ _    ✗ NotSent why;
-        []                ✗ NoAnswer "the connection to other machines stopped")
+        Replied value ∷ _ ↦ answer_in value limit ▷ (✗ why ✗ NoAnswer (call_words ask why));
+        Unheard why ∷ _   ✗ NoAnswer why.words;
+        Unsent why ∷ _    ✗ NotSent why.words;
+        _                 ✗ NoAnswer "the connection to other machines stopped")
 
 misread : Peer × Text × Text → Text
   peer, path, why ↦ "read machine " ⧺ peer.id ⧺ "'s answer to " ⧺ path ⧺ ": " ⧺ why

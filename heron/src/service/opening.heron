@@ -26,7 +26,7 @@ use fleet/owner (Owning, kept_fleet, opened_fleet)
 use fleet/tending (Tending, kept_fresh, refreshed)
 use fleet/updating (Updating, kept_updated)
 use folders/picking (new_picker)
-use machines/fleet (Connecting, fleet_kept)
+use machines/fleet (Connecting, fleet_kept, issued, machine_ticket)
 use machines/following (Watching, agents_followed)
 use machines/reach (Linked, Machines, new_machines)
 use places/layout (Places, home_of)
@@ -361,7 +361,8 @@ machines_reached : Hub → Task 𝟙 needs Starting
 both_kept : Hub × Linked × Text → Task 𝟙 needs Starting
   hub, linked, url ⇒
     _ ← start (agents_followed hub linked)
-    _ ← fleet_kept linked.core url linked.news
+    _ ← fleet_kept linked.core.identity.account url linked.news given issued =
+        (machine, key ↦ machine_ticket linked.core machine key)
     ! ()
 
 ever : (Task 𝟘) → Task 𝟙
