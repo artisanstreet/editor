@@ -30,6 +30,7 @@ use client/enclosures (
 use client/forge/courier (Errand, Amendment, page_size)
 use client/models/offers (settled, opening_config)
 use client/talk/landing (Aim, Chase, chase)
+use client/talk/passages (wanted)
 use client/talk/outline (Marker, current)
 use client/talk/turns (missing_work, opens_turn, rows_of)
 use client/theme (Mode, mode_in)
@@ -39,7 +40,7 @@ use item (Answer, Decision)
 use models/rules (Axis)
 use std/format/json (Json)
 use std/data/list (flat_map, any, find_first)
-use std/data/map (Map, empty, find, put)
+use std/data/map (Map, empty, find, put, values)
 use std/data/map as maps
 use text/spacing (trimmed)
 
@@ -253,7 +254,8 @@ pace : State → ℤ
 taken : State × Message → State × List Errand
   state, Heard news             ↦
       told (state {book = heard state.book news}) news ▷ ((next, errands) ↦
-      pictures_due next news ▷ ((last, more) ↦ (last, errands ⧺ more)))
+      pictures_due next news ▷ ((next, more) ↦
+      passages_due next ▷ ((last, texts) ↦ (last, errands ⧺ more ⧺ texts))))
   state, Picked thread          ↦ picked state thread
   state, Jumped thread at       ↦ jumped state thread at
   state, Aimed at               ↦ aimed state at
@@ -402,12 +404,22 @@ pictures_due : State × News → State × List Errand
       Earlier _ _   ↦ here;
       Fetched _ _ _ ↦ here;
       Came _        ↦ here;
+      Learned _ _   ↦ here;
       _             ↦ (state, []))
       where here = (thread_here state, state.book.page) ▷ (
                 (Some thread, Some page) ↦ develop state
                     (flat_map (rows_of thread page state.unfolded state.now) (row ↦
                         keys_of row.block));
                 _                        ↦ (state, []))
+
+passages_due : State → State × List Errand
+  state ↦ state.book.page ▷ (
+      None      ↦ (state, []);
+      Some page ↦ wanted page.passages (values page.items) ▷ (
+          (_, [])         ↦ (state, []);
+          (passages, due) ↦ (
+              state {book = state.book {page = Some (page {passages})}},
+              map due (ref ↦ Peruse ref))))
 
 develop : State × List Text → State × List Errand
   state, keys ↦

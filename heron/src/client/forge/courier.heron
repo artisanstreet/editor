@@ -14,6 +14,8 @@ use client/finding (Hit, hits_from)
 use client/pages/errands (Turning, page_fetched)
 use client/limits (metered_from)
 use client/talk/outline (markers_from)
+use client/talk/passages (Passage, Joining, piece_from, joined)
+use content (Ref)
 use client/forge/pictures (shot_of, badge_from)
 use client/enclosures (Enclosure)
 use client/forge/parcels (Enclosing, load_of)
@@ -38,6 +40,7 @@ Errand = Load
        ⊎ Older {thread : Text, before : ℤ, count : ℤ}
        ⊎ Fetch Text WorkSpan
        ⊎ Skim Text
+       ⊎ Peruse Ref
        ⊎ Deliver {draft : Text, submission : Json}
        ⊎ ForShelf KeepErrand
        ⊎ Halt Text
@@ -235,6 +238,9 @@ carried : ∀ M. Post M × Errand → Task (Maybe News) ✗ Text needs Courierin
   desk, Skim thread ⇒
     value ← asked desk.link ("/threads/" ⧺ thread ⧺ "/inspector")
     ! Some (Skimmed thread (markers_from value))
+  desk, Peruse ref ⇒
+    passage ← perused desk.link ref "" 0 ▷ (text ↦ Arrived text; ✗ _ ↦ Unavailable)
+    ! Some (Learned ref.id passage)
   desk, Deliver draft submission  ⇒ ⇒ passed_on desk.link desk.folder submission ▷ (
       None        ⇒ answer (Some (Passed draft));
       Some thread ⇒ tell_first desk (Passed draft) (Made thread);
@@ -302,6 +308,18 @@ amended : Text × Amendment → Text × Text × Json
       Archiving     ↦ ("PATCH", path, Obj [("archived", Flag True)]);
       Titling title ↦ ("PATCH", path, Obj [("title", Str title)]))
       where path = "/threads/" ⧺ thread
+
+largest_piece = 4 * 1024 * 1024
+
+perused : Link × Ref × Text × ℤ → Task Text ✗ Text needs Linking
+  trust finishes
+  link, ref, before, offset  ⇒
+    value ← asked link
+        ("/content/" ⧺ ref.id ⧺ "?offset=" ⧺ decimal offset ⧺ "&limit=" ⧺ decimal largest_piece)
+    ⇒ (piece_from value ▷ (Some piece ↦ joined before offset piece; None ↦ Torn)) ▷ (
+        Entire text       ↦ answer text;
+        Partial text next ↦ perused link ref text next;
+        Torn              ↦ failed "The Forge sent this text in pieces that don't fit together.")
 
 passed_on : Link × Text × Json → Task (Maybe Text) ✗ Text needs Linking, Hoarding
   link, folder, submission ⇒ ⇒ parcel_from submission ▷ (
