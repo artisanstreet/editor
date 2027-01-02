@@ -1,5 +1,6 @@
 gives view
 
+use client/pages/settings/places as places
 use api/engine (EngineId, engine_name)
 use api/skill (CatalogSkill, SkillEngineState, SkillEngineStatus, SkillOrigin)
 use client/buttons (Weight, button, pictured, subtle)
@@ -129,7 +130,7 @@ controls : Tones × Book × MarketplaceState → Element Message
               (box (frame {shrink = 0.0, align = Centred, gap = Pixels 2.0}) [
                   phrase "Global prompt" (words.within words.label t.muted),
                   icon icons.chevron_right 12.0 t.muted])
-              (Visited Settings)]
+              (Configuring places.GlobalPrompt)]
 
 tab : Tones × MarketplaceState × Kind × Text → Element Message
   t, page, kind, name ↦ pressing
@@ -153,7 +154,7 @@ notices : Tones × Book × MarketplaceState → List (Element Message)
 
 attention : Tones × MarketplaceState → List (Element Message)
   t, page ↦ page.attention ▷ (
-      Some why ↦ [notice t why None [button t Quiet "Open" True (Visited Settings)]];
+      Some why ↦ [notice t why None [button t Quiet "Open" True (Configuring places.Servers)]];
       None     ↦ [])
 
 troubles : Tones × MarketplaceState × List (Problem × Bool) × Bool → List (Element Message)
@@ -283,7 +284,8 @@ control : Tones × Item × Bool × Maybe Act → List (Element Message)
           (told (Operated (Change skill.id (skill.is_enabled ▷ (
               True  ↦ Disable;
               False ↦ Enable)))))])
-  t, Server _ _, _, _                         ↦ [button t Quiet "Edit" True (Visited Settings)]
+  t, Server _ _, _, _                         ↦
+      [button t Quiet "Edit" True (Configuring places.Servers)]
   t, Offered listing _, is_selected, pending  ↦ [install t is_selected (pending = None)
       (pending ▷ (Some _ ↦ "Installing…"; None ↦ "Install")) (Install listing.id)]
 

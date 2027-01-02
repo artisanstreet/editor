@@ -1,5 +1,6 @@
 gives view
 
+use client/pages/settings/places as places
 use client/carved (carved, thinned, quiet_ink, faint_ink, connected_ink, waiting_ink)
 use client/icons as icons
 use client/icons (icon)
@@ -29,7 +30,8 @@ view : Tones × State → Element Message
 header : Tones → Element Message
   t ↦ box (frame {width = full, shrink = 0.0, align = Centred}) [
       box growing [phrase "Computers" words.heading],
-      carved t (Some (thinned icons.settings 1.8)) "Manage computers" True (Visited Settings)]
+      carved t (Some (thinned icons.settings 1.8)) "Manage computers" True
+          (Configuring places.Computers)]
 
 body : Tones × ComputersState → List (Element Message)
   t, state ↦ (state.trouble, state.roster) ▷ (
@@ -96,8 +98,8 @@ controls : Tones × Computer × Standing × Bool → List (Element Message)
       Connecting    ↦ [connect t computer False];
       Offline       ↦ [connect t computer True];
       Beyond        ↦ [];
-      RelayDisabled ↦
-          [carved t (Some (thinned icons.settings 1.8)) "Relay settings" True (Visited Settings)])
+      RelayDisabled ↦ [carved t (Some (thinned icons.settings 1.8)) "Relay settings" True
+          (Configuring places.Computers)])
 
 connect : Tones × Computer × Bool → Element Message
   t, computer, is_ready ↦ carved t (Some icons.refresh) "Connect to Forge" is_ready

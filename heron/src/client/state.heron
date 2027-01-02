@@ -27,8 +27,10 @@ use element (Drag)
 use client/finding (Hit)
 use client/owner (Owner, nobody)
 use client/pages/pages as pages
+use client/pages/settings/places as places
 use client/pages/pages (Page, Pages, PageMessage, PageErrand)
 use client/pages/settings/about/state (AboutMessage)
+use client/pages/settings/account/state as account
 use client/pages/settings/state (awaits_folder, holds_escape, SettingsMessage)
 use client/pages/usage/state as usage
 use client/enclosures (
@@ -131,6 +133,8 @@ Message = Heard News
         ⊎ Neared
         ⊎ Looked Text
         ⊎ Visited Page
+        ⊎ Configuring places.Place
+        ⊎ Departed
         ⊎ MovedTo Text
         ⊎ Paged PageMessage
         ⊎ Preferring Text Json
@@ -450,6 +454,12 @@ taken : State × Message → State × List Errand
   state, Preferred preferences  ↦ (state {preferences}, [])
   state, Flipped                ↦ preferring state "theme" (Str (flipped (mode_here state)))
   state, Visited Settings       ↦ visited (state {settings = True}) Settings
+  state, Configuring place      ↦
+      visited (state {settings = True}) Settings ▷ ((next, errands) ↦
+      paged next (pages.step next.pages next.book next.now (ToSettings (Went place)))
+      ▷ ((last, more) ↦ (last, errands ⧺ more)))
+  state, Departed               ↦ paged (state {menu = Shut})
+      (pages.step state.pages state.book state.now (ToSettings (InAccount account.SigningOut)))
   state, Visited page           ↦
       visited (state {place = Visiting page, settings = False, trouble = None}) page
   state, MovedTo host           ↦

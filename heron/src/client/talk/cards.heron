@@ -5,12 +5,12 @@ use client/buttons (Weight, button, small)
 use client/icons as icons
 use client/icons (icon)
 use client/models/menu (mark)
-use client/pages/pages (Page)
 use vector/stroke (Pen, Cap, Join)
 use client/parts (full, column, growing, behind, same)
 use client/shapes (edged, rounded)
 use client/state (Message)
 use client/talk/bulletins (Bulletin, Tint, Sign, Recovery, Remedy, Piece)
+use client/pages/settings/places (Place)
 use client/theme (Tones, raised)
 use client/words as words
 use colour (Colour)
@@ -80,7 +80,7 @@ remedied : Tones × Remedy → Element Message
       (remedy ▷ (
           SignIn engine ↦ "Sign in to " ⧺ display_name engine;
           FixServers    ↦ "Open MCP settings"))
-      True (Visited Settings)]
+      True (Configuring (remedy ▷ (SignIn engine ↦ OfEngine engine; FixServers ↦ Servers)))]
 
 retrial : Tones × Text × Bool × Recovery × Bulletin → Element Message
   t, key, is_open, recovery, b ↦ box (spaced (column {width = full}) 8.0)
