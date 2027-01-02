@@ -192,9 +192,13 @@ transcript : Tones × State × Thread → Element Message
               ("transcript of " ⧺ thread.id
                   ⧺ (inside_here state ▷ (Some agent ↦ " inside " ⧺ agent; None ↦ ""))),
           look = (_ ↦ look {radii = same 15.4}),
+          veiled = (hidden ↦ (hidden.below > 0.5) = state.is_adrift ▷ (
+              True  ↦ None;
+              False ↦ Some (Scrolled (hidden.below > 0.5)))),
+          settles = state.landing,
           neared = is_reachable state ▷ (True ↦ Some Neared; False ↦ None),
           selects = Some (picking t),
-          slides = Some (Slide True (fading t))}
+          slides = Some (Slide True (fading t state.composer_height))}
 
 summoned : State × book.Page × List Row × (List Row → List (Element Message))
     → List (Element Message)
@@ -209,10 +213,14 @@ summoned : State × book.Page × List Row × (List Row → List (Element Message
 ending : F64 → F64
   composer_height ↦ maximum 192.0 (composer_height + 40.0) - 1.0
 
-fading : Tones → (Hidden × (F64 × F64) → List Mark)
-  t ↦ (hidden, (width, _) ↦ [Through (minimum 1.0 (hidden.above / 32.0)) [Plate
-      (Rect 0.0 0.0 width 43.6) (same 0.0)
-      (t.mode ▷ (Dark ↦ fade t.background 1.0 0.0; Light ↦ fade white 0.5 0.0))]])
+fading : Tones × F64 → (Hidden × (F64 × F64) → List Mark)
+  t, composer_height ↦ (hidden, (width, height) ↦ [
+      Through (minimum 1.0 (hidden.above / 32.0)) [Plate (Rect 0.0 0.0 width 43.6) (same 0.0)
+          (t.mode ▷ (Dark ↦ fade t.background 1.0 0.0; Light ↦ fade white 0.5 0.0))],
+      Plate (Rect 0.0 (height - composer_height - 45.0) width 24.0) (same 0.0)
+          (fade t.background 0.0 1.0),
+      Plate (Rect 0.0 (height - composer_height - 21.0) width (composer_height + 21.0))
+          (Radii 0.0 0.0 15.4 15.4) (Solid (in_bytes t.background))])
 
 starting : Tones × State → Element Message
   t, state ↦ box

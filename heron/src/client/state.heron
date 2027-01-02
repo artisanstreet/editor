@@ -119,6 +119,8 @@ State      = State {
     is_parted : Bool,
     sidebar : Sidebar,
     trail : List Place,
+    is_adrift : Bool,
+    landing : Maybe ℤ,
     composer_height : F64,
     spread : F64 × F64,
     panel : Panel,
@@ -172,6 +174,8 @@ Message    = Heard News
            ⊎ Departed
            ⊎ Summoned
            ⊎ WentBack
+           ⊎ Scrolled Bool
+           ⊎ Latest
            ⊎ Folding Nudge
            ⊎ Beating F64
            ⊎ Steered Steer
@@ -213,8 +217,8 @@ no_mention : Mention = Mention "" None None 0 ToSection 0 None None
 
 first : State = State True nobody (Obj []) no_book Starting empty nothing_kept empty None Shut empty
     empty empty None False None 0 "" [] None pages.first False 0 None None None no_album None empty
-    0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) [] 0.0
-    (0.0, 0.0) Outlined Away
+    0 utc [] no_lineup None no_tools None no_mention False False (folds.unfolded 1518.0) [] False
+    None 0.0 (0.0, 0.0) Outlined Away
 
 visited : State × Page → State × List Errand
   state, page ↦ paged (state {menu = Shut}) (pages.opened state.pages state.book page)
@@ -473,6 +477,7 @@ goes_on_writing : State × Message → Bool
       Pointed _      ↦ state.is_writing;
       Folding _      ↦ state.is_writing;
       Beating _      ↦ state.is_writing;
+      Scrolled _     ↦ state.is_writing;
       Shelf _        ↦ state.is_writing;
       Submitted      ↦ True;
       LinedUp        ↦ True;
@@ -668,6 +673,9 @@ taken : State × Message → State × List Errand
   state, Turned menu            ↦ (state {menu}, [])
   state, Configured config      ↦
       (state {configs = put state.configs (place_key state) config}, [Keep config])
+  state, Scrolled is_adrift     ↦ (state {is_adrift}, [])
+  state, Latest                 ↦
+      (state {landing = Some (state.calls + 1), calls = state.calls + 1, sought = None}, [])
   state, Housed project         ↦ (state {project = Some project, menu = Shut}, [])
   state, Sought                 ↦ (state {menu = Shut}, [PickProject])
   state, Founded path           ↦ state.settings ∧ awaits_folder state.pages.settings ▷ (
@@ -760,6 +768,7 @@ picked : State × Text → State × List Errand
           menu = Shut,
           reaching = False,
           sought = None,
+          is_adrift = False,
           trouble = None},
       [Open thread])
 

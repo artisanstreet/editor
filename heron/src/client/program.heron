@@ -82,10 +82,10 @@ unclaimed : State × Stroke → Maybe Message
 
 plainly_struck : State × Stroke → Maybe Message
   _, Stroke "b" command control True False  ↦ Some PanelTurned   when command ∨ control
-  state, stroke  ↦ Some Dismissed                    when stroke.key = "escape" ∧ is_covered state
+  state, stroke  ↦ Some Dismissed   when stroke.key = "escape" ∧ is_covered state
   state, stroke  ↦ Some (Folding (Seeking False))
       when stroke.key = "escape" ∧ folds.is_seeking state.sidebar
-  state, stroke  ↦ skimmed state.menu state stroke   when is_skimming state.menu
+  state, stroke  ↦ skimmed state.menu state stroke               when is_skimming state.menu
   state, stroke  ↦ state.place ▷ (Visiting page ↦ struck_on state page stroke; _ ↦ None)
 
 shortcut : State × Stroke → Maybe Message

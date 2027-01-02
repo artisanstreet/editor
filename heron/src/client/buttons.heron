@@ -1,4 +1,4 @@
-gives Weight ⊎, button, pictured, small, bare, subtle
+gives Weight ⊎, button, pictured, small, bare, subtle, round_button
 
 use client/icons (icon)
 use client/parts (behind, same, pressing)
@@ -56,6 +56,25 @@ face_layer : Tones × Weight → List (Element Message)
   t, Neutral  ↦ [behind (width, height ↦ [Drafted (ridge t (width - 2.0) (height - 2.0) 6.4)
       (Rect 1.0 1.0 (width - 2.0) (height - 2.0))])]
   _, Quiet    ↦ []
+
+round_button : Tones × Drawing × Message → Element Message
+  t, drawing, message ↦ (pressing
+      (box
+          (frame {
+              width = Pixels 32.0,
+              height = Pixels 32.0,
+              shrink = 0.0,
+              align = Centred,
+              pack = AtMiddle})
+          [
+              icon drawing 16.0 t.text,
+              behind (wide, tall ↦ [Drafted (ridge t wide tall 16.0) (Rect 0.0 0.0 wide tall)])])
+      message)
+      {
+          look = (touch ↦ look {
+              fill = Some (Solid t.card),
+              radii = same 16.0,
+              face = touch.hovered ▷ (True ↦ Some (pane t 16.0); False ↦ None)})}
 
 small : Tones × Drawing × Message → Element Message
   t, drawing, message ↦ square t drawing 24.0 12.0 t.muted message

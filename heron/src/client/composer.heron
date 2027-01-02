@@ -2,7 +2,7 @@ gives composer, fade
 
 use client/asking (Ask, Delivery)
 use client/album (Album, Shot, shot_at)
-use client/buttons (Weight, button, subtle, small)
+use client/buttons (Weight, button, subtle, small, round_button)
 use client/enclosures (Enclosure, Load)
 use client/forge/pictures (picture_key)
 use client/talk/shots (thumb_edge, wide_edge)
@@ -10,7 +10,7 @@ use photo (Fit)
 use client/icons as icons
 use client/icons (icon, whole)
 use client/keycap (keycap)
-use client/moving (glimmering, spinning)
+use client/moving (glimmering, spinning, growing_from)
 use client/waiting (waiting_list)
 use client/parts (full, none, column, growing, behind, same, pressing)
 use client/shapes (tab_card, edged, polar_face, ridge, outside, rounded)
@@ -46,11 +46,22 @@ fade : Colour × F64 × F64 → Paint
 
 composer : Tones × State → Element Message
   t, state ↦ (box (column {width = full, most_width = Pixels 768.0})
-      (parted t state ⧺ [composing t state]))
+      (latest t state ⧺ parted t state ⧺ [composing t state]))
       {
           measured = (_, height ↦ magnitude (height - state.composer_height) < 0.5 ▷ (
               True  ↦ None;
               False ↦ Some (Composed height)))}
+
+latest : Tones × State → List (Element Message)
+  t, state ↦ (state.is_adrift, state.place) ▷ (
+      (True, Reading _) ↦ [box
+          (frame {
+              width = full,
+              shrink = 0.0,
+              pack = AtMiddle,
+              padding = Sides none none none (Pixels 8.0)})
+          [growing_from (0.5, 0.5) (round_button t icons.chevron_down Latest)]];
+      _                 ↦ [])
 
 parted : Tones × State → List (Element Message)
   t, state ↦ state.is_parted ▷ (
